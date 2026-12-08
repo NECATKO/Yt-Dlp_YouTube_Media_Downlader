@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+The first release since 0.3.1: it also carries everything listed under 0.4.0, which was never published.
+
+### Fixed — updating from 0.3.1
+- **The 0.3.1 updater hands over to the new `Run.bat` cleanly.** It replaces `Run.bat` while cmd.exe is still running it, and cmd.exe then reads the new file on from byte 336 (323 for an LF copy), which fell in the middle of a line and printed `'o' is not recognized ...` before the launch went on. That line is now a comment of colons, which cmd.exe skips wherever it starts reading. Tested under the real cmd.exe with the 0.3.1 `Run.bat` (`tests/test_run_bat.py`); the release workflow also packs `Run_GUI.bat` and `run-gui.sh`.
+
 ### Added — Web GUI, GIF, notifications
 - **A local Web GUI ("yt-dlp Studio")**: `downloader.py gui`, `run-gui.sh` / `Run_GUI.bat`, the Desktop shortcut, or `w` at the URL prompt. Standard library only (`http.server`), no extra dependency. Download jobs with live progress, logs (SSE) and cancel; drag-and-drop video trimming; GIF preview and gallery; archive check and repair; a `config.json` editor that applies the config loader's rules. It listens on `127.0.0.1` on port 8765 (a free port the system picks if 8765 is taken), checks the `Host` header against DNS rebinding and asks for a per-session CSRF token on every request that changes something. The launchers open the running tab instead of starting a second server. A job always ends (an unexpected error fails it), a slow client still gets the end of a job, and stopping the server waits up to 15 s for cancelled jobs to stop yt-dlp/ffmpeg and remove their work folders. Settings saved in a GUI opened with `w` apply to the next download from the prompt.
 - **Phone access** (`--lan`): the server listens on every interface, and a client that is not on loopback must enter a 6-digit PIN first (at most 10 wrong PINs per IP in 5 minutes); the GUI shows the Wi-Fi/Tailscale addresses with a QR code and can rotate the PIN, which logs out every phone. Off unless asked for: neither launcher passes `--lan` (`bash run-gui.sh --lan`, `Run_GUI.bat --lan`). Under WSL the GUI shows the `netsh portproxy` command Windows needs.

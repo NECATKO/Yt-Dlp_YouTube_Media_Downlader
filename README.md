@@ -1,6 +1,6 @@
 # yt-dlp Downloader (portable)
 
-A portable console application that wraps yt-dlp and ffmpeg. Runs in the Windows and Linux terminal, with everything it needs inside its own folder (see [Portable runtime](#portable-runtime)). The interface is in English. Features interactive folder setup, MP4/MP3/Archive mode selection, playlist handling, download archives to prevent duplicates, colorized console output, and detailed logging.
+A portable application that wraps yt-dlp and ffmpeg, with a console interface for the Windows and Linux terminal and a local Web GUI in the browser (`downloader.py gui`). Everything it needs lives inside its own folder (see [Portable runtime](#portable-runtime)). The interface is in English. Features interactive folder setup, MP4/MP3/Archive/GIF mode selection, playlist handling, download archives to prevent duplicates, colorized console output, and detailed logging.
 
 **Scope.** The app is built around YouTube: playlists, channels and the channel archives all rest on YouTube's URL forms and ids. A URL from another site is still handed to yt-dlp, but only ever as a single item (you are told so); it is never treated as a playlist or channel.
 
@@ -127,6 +127,7 @@ On Windows (x64) and Linux (x86_64, aarch64; glibc-based distributions) everythi
 ## Updating
 - **yt-dlp** is upgraded automatically at launch once a week, which is the update that matters most: YouTube changes break older versions.
 - **The app itself** has no updater. Download the new release ZIP and unpack it over the program folder (or into a new folder and copy `config.json`, `archives/` and your `downloads/` across). Unpacking leaves `config.json`, `logs/`, `archives/`, `downloads/`, `cache/` and `runtime/` as they are. The release ships a `.sha256` file to check the download against.
+- **Coming from 0.3.x**: its `Run.bat` updates itself to 0.5.0 at the next launch, keeping `config.json`, `logs/` and `archives/`; that launch then downloads the portable runtime. The old `.venv/` folder and `update.ps1` are no longer used and can be deleted.
 
 A ZIP download does not preserve the executable bit of `run.sh` and `install.sh`; use `bash run.sh`, or `chmod +x run.sh install.sh` once.
 

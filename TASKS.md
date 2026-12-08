@@ -9,7 +9,8 @@
 - [x] Yön kararı (8 Aralık): web arayüzü, GIF ve bildirimler kalıcı
 - [x] Çekirdeğin yeniden incelenmesi (8 Aralık; Ekim raporları diskte yok): 5 bulgu, hepsi düzeltildi — GIF modunda kanal/playlist tamamen iniyordu, saklanan kaynak video indirmesi sanılıyordu, taşıma hatası kaynağı siliyordu, ban algılanmıyordu; arşiv kopyası silinmiş video modu dosyasını "var" gösteriyordu. Testler: `tests/test_gif_source_safety.py`
 - [ ] Kalan küçük risk: ses modunda `.webm` hem video hem ses uzantısı; video modunun `T [id].webm` dosyası silinmiş bir ses kaydını "var" gösterebilir (kök klasöre göre ayırmak gerek)
-- [ ] Sürüm 0.5.0 (README tanımı, sürüm numarası, tag/release)
+- [x] Sürüm 0.5.0 (8 Aralık): README, sürüm numarası, CHANGELOG, tag `v0.5.0` ve GitHub release (yerelde paketlendi; CI kapalı)
+- [x] 0.3.1 → 0.5.0 geçişi doğrulandı: eski `update.ps1` yeni ZIP'i uygular, cmd.exe yeni `Run.bat`'ın 323/336. baytından devam eder; o satır `::` ile dolduruldu, gerçek cmd.exe ile test edildi
 - [ ] ~~**Yön kararı:** 15 Kasım'da uygulama "çekirdeğe" indirildi, 24 Kasım'da üstüne web arayüzü + GIF + bildirim eklendi. Kalıcı mı? Kalıcıysa README'nin "konsol uygulaması" tanımı ve sürüm numarası (0.5.0?) buna göre~~ (yukarıda karar verildi)
 - [ ] Web arayüzü gerçek tarayıcıda ve telefonda (Wi-Fi, Tailscale, WSL portproxy) elle denenmedi; Windows'ta `Run_GUI.bat` ve kısayol çalıştırılmadı
 - [ ] ntfy/Telegram gerçek bir hesapla denenmedi
@@ -26,7 +27,7 @@ Sadeleştirme kararı: yalnız İngilizce arayüz, yalnız Windows ve Linux term
 - [x] macOS desteği kaldırıldı (`install.sh`/`run.sh` Homebrew yolu, `~/Library` veri klasörü, CI işi)
 - [x] Budandı: kendi kendini güncelleme, ayar menüsü, boyut/süre tahmini + hız testi + çözünürlük sorusu, atlanan öğe raporu
 - [x] Uyumluluk profili tek komut; boş disk denetimi sabit eşik (2 GB); arşiv altyazıları yalnız İngilizce
-- [ ] Doğrulanmadı: 0.3.x kurulumlarının eski güncelleyicisi bu sürüme geçince ne yapıyor (yeni pakette `update.*` yok)
+- [x] ~~Doğrulanmadı: 0.3.x kurulumlarının eski güncelleyicisi bu sürüme geçince ne yapıyor~~ (8 Aralık'ta doğrulandı, yukarıda)
 - [ ] Kaldı: arşiv denetim aracı (`archive_audit.py`) — kullanılıp kullanılmadığına göre karar
 
 ---
