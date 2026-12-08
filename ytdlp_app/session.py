@@ -27,6 +27,8 @@ from .gif import (
     GifPreset,
     convert_video_to_gif,
     format_timestamp,
+    is_single_video_url_for_gif,
+    keep_gif_source,
     looks_like_local_video,
     parse_timestamp,
     probe_video,
@@ -592,6 +594,12 @@ class InteractiveSession:
 
     def _run_url_gif_cycle(self, url: str, deno_ok: bool) -> CycleOutcome:
         """Download a video URL and convert it to an animated GIF."""
+        if not is_single_video_url_for_gif(url):
+            self.ui.print(
+                f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                f"{paint(t('gif_single_video_only'), Colors.RED)}"
+            )
+            return CycleOutcome.CONTINUE
         if not ffmpeg_available():
             self.had_failure = True
             self.ui.print(
@@ -639,8 +647,11 @@ class InteractiveSession:
             f"options={options.summary()} section={section}\n",
         )
 
+        keep_work_dir = False
+        kept: Path | None = None
+        keep_error: OSError | None = None
         try:
-            rc = run_cmd_tee(cmd, log_path, sink=self.sink, cancel=self.cancel)
+            rc = run_cmd_tee(cmd, log_path, stop_on_ban=True, sink=self.sink, cancel=self.cancel)
             if rc == 130 or (self.cancel is not None and self.cancel.is_set()):
                 return CycleOutcome.INTERRUPTED
             if rc == BAN_RETURN_CODE:
@@ -678,14 +689,17 @@ class InteractiveSession:
             )
 
             if options.keep_source:
-                keep_dir = self.config.videos_dir / "Downloaded Videos"
-                keep_dir.mkdir(parents=True, exist_ok=True)
-                kept = keep_dir / source_video.name
-                counter = 1
-                while kept.exists():
-                    kept = keep_dir / f"{source_video.stem}_{counter}{source_video.suffix}"
-                    counter += 1
-                shutil.move(str(source_video), str(kept))
+                # The GIF exists by now: a failed move is reported on its own, and the
+                # source stays in the work folder instead of being deleted with it.
+                try:
+                    kept = keep_gif_source(
+                        source_video,
+                        self.config.videos_dir / "Downloaded Videos",
+                        trim_tag=options.trim_tag,
+                    )
+                except OSError as ex:
+                    keep_error = ex
+                    keep_work_dir = True
         except GifCancelledError:
             return CycleOutcome.INTERRUPTED
         except (GifError, ValidationError, OSError) as ex:
@@ -697,7 +711,8 @@ class InteractiveSession:
             stop = self.ui.prompt_exit_on_failure()
             return CycleOutcome.EXIT_FAILURE if stop else CycleOutcome.CONTINUE
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            if not keep_work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
         self.ui.print(
             paint(
@@ -706,6 +721,15 @@ class InteractiveSession:
                 Colors.BOLD,
             )
         )
+        if kept is not None:
+            self.ui.print(paint(t("gif_source_kept", path=kept), Colors.CYAN))
+        if keep_error is not None:
+            self.ui.print(
+                paint(
+                    t("gif_source_not_kept", reason=keep_error, path=source_video),
+                    Colors.YELLOW,
+                )
+            )
         self.ui.print(f"{t('info_log')} {log_path}")
         notify_async(
             self.settings.notifications,

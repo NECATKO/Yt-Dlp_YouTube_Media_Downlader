@@ -24,6 +24,8 @@ from ..gif import (
     GifOptions,
     GifResult,
     convert_video_to_gif,
+    is_single_video_url_for_gif,
+    keep_gif_source,
     parse_timestamp,
     probe_video,
     resolve_gif_output_path,
@@ -90,17 +92,6 @@ def _safe_stem(name: str) -> str:
     stem = Path(name).stem.strip()
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")
     return cleaned[:140] if cleaned else "video"
-
-
-def _unique_path(folder: Path, filename: str) -> Path:
-    """Return a non-existing path inside ``folder`` based on ``filename``."""
-    base = Path(filename)
-    candidate = folder / base.name
-    counter = 1
-    while candidate.exists():
-        candidate = folder / f"{base.stem}_{counter}{base.suffix}"
-        counter += 1
-    return candidate
 
 
 @dataclass
@@ -619,6 +610,11 @@ class JobManager:
         """Start a URL download job (Video, Audio, Archive, or URL -> GIF)."""
         url = validate_url(raw_url)
         if mode == DownloadMode.GIF:
+            if not is_single_video_url_for_gif(url):
+                raise ValidationError(
+                    "GIF mode takes a single video. Enter the URL of one video, "
+                    "not a playlist or a channel."
+                )
             opts = gif_options or GifOptions.from_settings(settings.gif)
             opts.validate()
         else:
@@ -727,8 +723,9 @@ class JobManager:
         )
         self._append_log(job.id, f"GIF options: {options.summary()}")
 
+        keep_work_dir = False
         try:
-            rc = run_cmd_tee(cmd, log_path, sink=sink, cancel=job.cancel)
+            rc = run_cmd_tee(cmd, log_path, stop_on_ban=True, sink=sink, cancel=job.cancel)
             if rc == 130 or job.cancel.is_set():
                 self._finish_job(
                     job.id,
@@ -789,11 +786,26 @@ class JobManager:
 
             summary = [{"kind": "ok", "text": f"GIF created: {result.output.name}"}]
             if options.keep_source:
-                keep_dir = config.videos_dir / "Downloaded Videos"
-                keep_dir.mkdir(parents=True, exist_ok=True)
-                kept = _unique_path(keep_dir, source_video.name)
-                shutil.move(str(source_video), str(kept))
-                summary.append({"kind": "info", "text": f"Source video kept: {kept}"})
+                # The GIF exists: a failed move is a warning, and the source stays in
+                # the work folder rather than being deleted with it.
+                try:
+                    kept = keep_gif_source(
+                        source_video,
+                        config.videos_dir / "Downloaded Videos",
+                        trim_tag=options.trim_tag,
+                    )
+                    summary.append({"kind": "info", "text": f"Source video kept: {kept}"})
+                except OSError as ex:
+                    keep_work_dir = True
+                    summary.append(
+                        {
+                            "kind": "warn",
+                            "text": (
+                                f"The source video could not be moved ({ex}); "
+                                f"it is still here: {source_video}"
+                            ),
+                        }
+                    )
 
             self._finish_job(
                 job.id,
@@ -819,7 +831,8 @@ class JobManager:
                 notifications=settings.notifications,
             )
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            if not keep_work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     def _run_standard_download_job(
         self,

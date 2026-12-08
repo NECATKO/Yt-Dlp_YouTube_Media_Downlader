@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .exceptions import ValidationError, YtDlpWrapperError
 from .exec import run_capture, run_cmd_tee
+from .playlist import is_playlist_url, video_id_from_url
 from .settings import GIF_DITHERS, GifSettings
 from .system import ffmpeg_available
 
@@ -604,6 +606,36 @@ def resolve_gif_output_path(
         candidate = folder / f"{stem}_{counter}.gif"
         counter += 1
     return candidate
+
+
+def keep_gif_source(source: Path, keep_dir: Path, *, trim_tag: str | None = None) -> Path:
+    """Move a GIF's downloaded source into ``keep_dir`` under a name of its own.
+
+    The source is video only (GIFs are silent) and, with a trim, just the clip. Named
+    like a video mode download (``Title [id].mp4``) it would pass for one: the archive
+    check would count it, and yt-dlp would skip a later video download of the same
+    URL as already there. The ``(GIF source ...)`` mark keeps ``[id]`` from ending the
+    name, so neither happens. Raises OSError when the move fails.
+    """
+    keep_dir.mkdir(parents=True, exist_ok=True)
+    mark = f"GIF source {trim_tag}" if trim_tag else "GIF source"
+    kept = keep_dir / f"{source.stem} ({mark}){source.suffix}"
+    counter = 1
+    while kept.exists():
+        kept = keep_dir / f"{source.stem} ({mark} {counter}){source.suffix}"
+        counter += 1
+    shutil.move(str(source), str(kept))
+    return kept
+
+
+def is_single_video_url_for_gif(url: str) -> bool:
+    """False for a playlist or channel URL that names no single video.
+
+    A GIF is made from one video. ``--no-playlist`` picks the video of a
+    ``watch?v=...&list=...`` URL, but a ``/playlist`` or channel URL would download
+    every video it lists, only for the first one to be used.
+    """
+    return not is_playlist_url(url) or video_id_from_url(url) is not None
 
 
 def _claim_output_path(preferred: Path) -> Path:

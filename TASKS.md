@@ -7,7 +7,8 @@
 - [x] ruff (0.17), `ruff format`, mypy (CI'daki gibi `--ignore-missing-imports`) temiz; 1139 test geçiyor (yt-dlp kurulu venv'de)
 - [x] Yeni kodun incelemesi (web, GIF, bildirim, kısayol, oturum): 10 bulgu, hepsi düzeltildi; regresyon testleri `tests/test_web_robustness.py`. Takılı kalan iş, yavaş istemcinin işin sonunu kaçırması, aynı adlı iki GIF'in birbirini ezmesi, sunucu kapanınca yetim kalan ffmpeg/yt-dlp, `w` ile açılan arayüzde kaydedilen ayarların terminale dönmemesi, ntfy/Telegram'da çökme, yanlış klasöre kısayol, GIF ilerleme çubuğu, `max_colors` çökmesi, kaydedilen GIF hazır ayarının yok sayılması
 - [x] Yön kararı (8 Aralık): web arayüzü, GIF ve bildirimler kalıcı
-- [ ] Çekirdeğin (indirme, arşiv, kurulum) yeniden incelenmesi — Ekim raporları (`degerlendirme-raporlari/`) diskte yok, D04–D09/D12–D14/D17 ve B07/B08 ayrıntıları kayıp
+- [x] Çekirdeğin yeniden incelenmesi (8 Aralık; Ekim raporları diskte yok): 5 bulgu, hepsi düzeltildi — GIF modunda kanal/playlist tamamen iniyordu, saklanan kaynak video indirmesi sanılıyordu, taşıma hatası kaynağı siliyordu, ban algılanmıyordu; arşiv kopyası silinmiş video modu dosyasını "var" gösteriyordu. Testler: `tests/test_gif_source_safety.py`
+- [ ] Kalan küçük risk: ses modunda `.webm` hem video hem ses uzantısı; video modunun `T [id].webm` dosyası silinmiş bir ses kaydını "var" gösterebilir (kök klasöre göre ayırmak gerek)
 - [ ] Sürüm 0.5.0 (README tanımı, sürüm numarası, tag/release)
 - [ ] ~~**Yön kararı:** 15 Kasım'da uygulama "çekirdeğe" indirildi, 24 Kasım'da üstüne web arayüzü + GIF + bildirim eklendi. Kalıcı mı? Kalıcıysa README'nin "konsol uygulaması" tanımı ve sürüm numarası (0.5.0?) buna göre~~ (yukarıda karar verildi)
 - [ ] Web arayüzü gerçek tarayıcıda ve telefonda (Wi-Fi, Tailscale, WSL portproxy) elle denenmedi; Windows'ta `Run_GUI.bat` ve kısayol çalıştırılmadı

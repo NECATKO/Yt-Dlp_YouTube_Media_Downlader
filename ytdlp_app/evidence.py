@@ -135,6 +135,8 @@ class MediaIndex:
     def __init__(self, roots: Iterable[Path]) -> None:
         self._roots = [r for r in roots if r.is_dir()]
         self._files: dict[str, list[Path]] | None = None
+        # Files whose id comes from an archive mode item folder ("<date> - <title> [<id>]").
+        self._archive_items: set[Path] = set()
 
     def _build(self) -> dict[str, list[Path]]:
         found: dict[str, list[Path]] = {}
@@ -147,14 +149,27 @@ class MediaIndex:
                         continue
                     ident = _id_of(folder_name, name)
                     if ident is not None:
-                        found.setdefault(ident, []).append(Path(folder) / name)
+                        path = Path(folder) / name
+                        found.setdefault(ident, []).append(path)
+                        if _DATED_FOLDER.match(folder_name) and _trailing_id(folder_name):
+                            self._archive_items.add(path)
         return found
 
     def files_for(self, ident: str, mode: DownloadMode | None) -> tuple[Path, ...]:
-        """The media files that carry ``ident`` and suit ``mode``."""
+        """The media files that carry ``ident`` and suit ``mode``.
+
+        Archive mode and video mode share a folder and the video suffixes, so an
+        archived copy would keep a deleted video mode file looking present: a file
+        in an archive item folder counts for archive mode only (and for no mode).
+        """
         if self._files is None:
             self._files = self._build()
-        return tuple(p for p in self._files.get(ident, ()) if _is_media_name(p.name, mode))
+        return tuple(
+            p
+            for p in self._files.get(ident, ())
+            if _is_media_name(p.name, mode)
+            and (mode in (None, DownloadMode.ARCHIVE) or p not in self._archive_items)
+        )
 
 
 def locate(

@@ -360,5 +360,7 @@ class CommandBuilder:
         )
         if use_archive:
             cmd.extend(["--download-archive", str(self.archive_path)])
-        cmd.extend(["--progress", playlist_flag, self.url])
+        # One video only: --no-playlist does not stop a URL that lists videos and
+        # names none (another site's playlist), so take its first item at most.
+        cmd.extend(["--progress", playlist_flag, "--playlist-items", "1", self.url])
         return cmd
