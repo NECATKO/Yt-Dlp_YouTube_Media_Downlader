@@ -155,6 +155,8 @@ jobs:
           Copy-Item -Path "ytdlp_app" -Destination $releaseDir -Recurse
           Copy-Item -Path "downloader.py" -Destination $releaseDir
           Copy-Item -Path "Run.bat" -Destination $releaseDir
+          Copy-Item -Path "Run_GUI.bat" -Destination $releaseDir
+          Copy-Item -Path "run-gui.sh" -Destination $releaseDir
           Copy-Item -Path "install.ps1" -Destination $releaseDir
           Copy-Item -Path "run.sh" -Destination $releaseDir
           Copy-Item -Path "install.sh" -Destination $releaseDir

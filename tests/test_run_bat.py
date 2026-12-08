@@ -67,3 +67,81 @@ def test_quoted_arguments_with_spaces_reach_the_app(folder: Path) -> None:
 
     assert result.returncode == app_code(folder, "audit", "--archive", "a b.txt")
     assert "Press any key" not in result.stdout
+
+
+#: Run.bat of v0.3.1, the last release before 0.5.0, as its users have it (CRLF in the
+#: ZIP). At every launch it runs update.ps1, which copies a new release over the app
+#: folder, Run.bat included, while cmd.exe is still running this file.
+RUN_BAT_0_3_1 = r"""@echo off
+REM Ensure console and Python output uses UTF-8
+chcp 65001 > nul
+setlocal
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
+title YouTube Downloader - One Click Launcher
+
+REM --- Move to this directory ---
+cd /d "%~dp0"
+
+REM --- Silent update check ---
+powershell -ExecutionPolicy Bypass -File "%~dp0update.ps1" -Quiet
+
+echo ==========================================
+echo   YouTube Downloader - One Click Launch
+echo ==========================================
+echo.
+
+REM --- Install check ---
+if not exist ".venv\Scripts\python.exe" (
+    echo [1/2] Running first-time setup...
+    echo.
+    powershell -ExecutionPolicy Bypass -File "%~dp0install.ps1"
+    if errorlevel 1 (
+        echo.
+        echo ERROR: Setup failed.
+        echo Please review install.ps1 output.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [1/2] Setup already present, skipping.
+)
+
+echo.
+echo [2/2] Starting app...
+echo.
+
+REM --- Run program ---
+".venv\Scripts\python.exe" "%~dp0downloader.py"
+
+echo.
+echo Application closed.
+pause
+endlocal
+"""
+
+
+@pytest.mark.parametrize("newline", ["\r\n", "\n"], ids=["crlf-as-in-the-zip", "lf"])
+def test_the_0_3_1_updater_hands_over_to_the_new_run_bat(folder: Path, newline: str) -> None:
+    """The 0.3.1 Run.bat updates itself into this one and the app still starts.
+
+    cmd.exe reads on from the byte after the old update line, in the new file; see
+    test_scripts_static.test_run_bat_skips_the_line_a_0_3_1_update_resumes_in.
+    """
+    shutil.copy(folder / "Run.bat", folder / "Run.new.bat")
+    (folder / "Run.bat").write_bytes(RUN_BAT_0_3_1.replace("\n", newline).encode("ascii"))
+    # Stands in for the 0.3.1 update.ps1: it removes Run.bat and copies the release's.
+    (folder / "update.ps1").write_bytes(
+        b'Remove-Item -LiteralPath "$PSScriptRoot\\Run.bat" -Force\r\n'
+        b'Copy-Item -LiteralPath "$PSScriptRoot\\Run.new.bat" '
+        b'-Destination "$PSScriptRoot\\Run.bat"\r\n'
+    )
+
+    result = run_batch(folder / "Run.bat")
+    output = result.stdout + result.stderr
+
+    # The rest of the run is the new Run.bat: its runtime check, then the app.
+    assert "Checking the portable runtime" in output
+    assert "Running first-time setup" not in output  # the 0.3.1 .venv setup
+    assert "not recognized" not in output
+    assert result.returncode == app_code(folder), output

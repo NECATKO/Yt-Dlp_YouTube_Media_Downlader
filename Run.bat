@@ -9,7 +9,7 @@ REM what is inside runtime\python.
 set PYTHONNOUSERSITE=1
 title YouTube Downloader - One Click Launcher
 
-REM --- Move to this directory ---
+:::::::::::::::::::::::::::::::::::::::: Move to this directory
 cd /d "%~dp0"
 
 echo ==========================================

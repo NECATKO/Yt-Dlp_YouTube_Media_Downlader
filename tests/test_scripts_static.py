@@ -122,3 +122,16 @@ def test_each_bash_script_parses(name: str) -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("offset", [323, 336])
+def test_run_bat_skips_the_line_a_0_3_1_update_resumes_in(offset: int) -> None:
+    """The 0.3.1 updater replaces Run.bat while cmd.exe runs it; cmd.exe then reads the new
+    file on from the byte after the old update line: 323 in an LF Run.bat, 336 in the CRLF
+    one of the 0.3.1 ZIP. That line must be colons up to there, so whatever is left of it
+    reads as a label. test_run_bat runs the hand-over itself on Windows."""
+    data = (ROOT / "Run.bat").read_bytes()
+    line_start = data.rindex(b"\n", 0, offset) + 1
+    assert set(data[line_start : offset + 1]) == {ord(":")}, data[line_start : offset + 40]
+    # What runs after it is the rest of the launcher, from "cd /d".
+    assert data[data.index(b"\n", offset) + 1 :].startswith(b'cd /d "%~dp0"')
