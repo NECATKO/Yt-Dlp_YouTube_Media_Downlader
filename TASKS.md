@@ -1,3 +1,18 @@
+# Durum — 8 Aralık 2026
+
+24 Kasım'da commit'lenmeden kalan iş `feat/web-gui` dalına alındı. Ayrıntı: `CHANGELOG.md` → `[Unreleased]` → *Added — Web GUI, GIF, notifications*.
+
+- [x] Web arayüzü (`downloader.py gui`), GIF modu, ntfy/Telegram bildirimleri, masaüstü kısayolu — testli (`test_web_gui`, `test_phone_access`, `test_gif`)
+- [x] Telefondan erişim artık isteğe bağlı: başlatıcılar `--lan` geçmiyor, sunucu varsayılan olarak yalnız `127.0.0.1`'de
+- [x] ruff (0.17), `ruff format`, mypy (CI'daki gibi `--ignore-missing-imports`) temiz; 1139 test geçiyor (yt-dlp kurulu venv'de)
+- [ ] **Yön kararı:** 15 Kasım'da uygulama "çekirdeğe" indirildi, 24 Kasım'da üstüne web arayüzü + GIF + bildirim eklendi. Kalıcı mı? Kalıcıysa README'nin "konsol uygulaması" tanımı ve sürüm numarası (0.5.0?) buna göre
+- [ ] Web arayüzü gerçek tarayıcıda ve telefonda (Wi-Fi, Tailscale, WSL portproxy) elle denenmedi; Windows'ta `Run_GUI.bat` ve kısayol çalıştırılmadı
+- [ ] ntfy/Telegram gerçek bir hesapla denenmedi
+- [ ] `mypy ytdlp_app` (`--ignore-missing-imports` olmadan) eklenti modüllerinde yt-dlp stub'ı bulamıyor; CI bayrakla çalıştığı için sorun değil, ama yerelde aynı bayrak gerekiyor
+- [ ] `test_system.py`'deki iki test, çalışan Python'da `yt_dlp` modülü yoksa düşüyor (ortam varsayımı; sistem Python'u ile koşunca görülüyor)
+
+---
+
 # Durum — 13 Kasım 2026
 
 Sadeleştirme kararı: yalnız İngilizce arayüz, yalnız Windows ve Linux terminali.
