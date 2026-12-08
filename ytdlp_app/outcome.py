@@ -187,11 +187,16 @@ def evaluate(
                 failed.append(ident)
         if banned or cancelled:
             not_attempted, failed = len(failed), []
-    elif not new and not banned and not cancelled and stage_codes and stage_codes[-1] == 0:
+    elif (
+        not new
+        and not banned
+        and not cancelled
+        and stage_codes
+        and all(code == 0 for code in stage_codes)
+    ):
         # A single item of unknown id that yt-dlp skipped, presumably because the archive
         # holds it: which record that is, and so where its file is, cannot be told.
-        if all(code == 0 for code in stage_codes):
-            unverified = 1
+        unverified = 1
 
     failed_unknown = 0
     if not banned and not cancelled:
