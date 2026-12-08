@@ -160,109 +160,90 @@ def colorize_command(cmd: list[str]) -> str:
     return " ".join(result)
 
 
+#: Single-pass tokenizer for colorize_line(). Ordering matters: longer or more specific
+#: tokens (URLs, speeds, item counters) precede shorter ones (sizes, paths, bare words),
+#: so one pass never corrupts ANSI codes inserted by an earlier substitution.
+_COLORIZE_RE = re.compile(
+    r"(?P<tag_download>\[download\])"
+    r"|(?P<tag_error>\[error\]|ERROR:)"
+    r"|(?P<tag_warning>\[warning\]|WARNING:)"
+    r"|(?P<tag_info>\[info\])"
+    r"|(?P<tag_tool>\[(?:youtube|generic|ExtractAudio|Merger|ffmpeg|gif)\])"
+    r"|(?P<tag_meta>\[(?:Metadata|ThumbnailsConvertor|EmbedThumbnail|VideoConvertor)\])"
+    r"|(?P<url>https?://[^\s]+)"
+    r"|(?P<item_progress>Downloading item\s+(\d+)\s+of\s+(\d+))"
+    r"|(?P<speed>\b\d+(?:\.\d+)?\s?(?:B|KiB|MiB|GiB|KB|MB|GB)/s\b)"
+    r"|(?P<size>\b\d+(?:\.\d+)?\s?(?:B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)\b)"
+    r"|(?P<percent>(?<!\w)\d+(?:\.\d+)?%)"
+    r"|(?P<eta>\bETA\b)"
+    r"|(?P<time>\b\d{1,2}:\d{2}(?::\d{2})?\b)"
+    r"|(?P<status_ok>\b(?:Downloading|Extracting|Converting|Merging|Processing|Finished|Complete)\b)"
+    r"|(?P<status_err>\b(?:Failed|Error|Skipping)\b)"
+    r"|(?P<path>(?:[A-Za-z]:\\[^\s:]+|(?<![\w:/])/[^\s:]+))",
+    re.IGNORECASE,
+)
+
+_ITEM_PROGRESS_RE = re.compile(r"^(Downloading item\s+)(\d+)(\s+of\s+)(\d+)$", re.IGNORECASE)
+
+_SECTION_HEADERS = (
+    "[ExtractAudio]",
+    "[Metadata]",
+    "[EmbedThumbnail]",
+    "[ThumbnailsConvertor]",
+    "[Merger]",
+    "[FixupM3u8]",
+    "[VideoConvertor]",
+    "[exec]",
+    "[gif]",
+)
+
+_TOKEN_STYLES: dict[str, tuple[str, ...]] = {
+    "tag_download": (Colors.GREEN,),
+    "tag_error": (Colors.RED, Colors.BOLD),
+    "tag_warning": (Colors.YELLOW,),
+    "tag_info": (Colors.CYAN,),
+    "tag_tool": (Colors.BLUE,),
+    "tag_meta": (Colors.MAGENTA,),
+    "url": (Colors.CYAN, Colors.BOLD),
+    "speed": (Colors.MAGENTA,),
+    "size": (Colors.CYAN,),
+    "percent": (Colors.GREEN, Colors.BOLD),
+    "eta": (Colors.YELLOW,),
+    "time": (Colors.BLUE,),
+    "status_ok": (Colors.GREEN,),
+    "status_err": (Colors.RED,),
+    "path": (Colors.WHITE,),
+}
+
+
+def _style_match(match: re.Match[str]) -> str:
+    kind = match.lastgroup
+    token = match.group(0)
+    if kind == "item_progress":
+        parts = _ITEM_PROGRESS_RE.match(token)
+        if parts:
+            return (
+                f"{Colors.GREEN}{parts.group(1)}{Colors.RESET}"
+                f"{Colors.CYAN}{Colors.BOLD}{parts.group(2)}{Colors.RESET}"
+                f"{parts.group(3)}"
+                f"{Colors.YELLOW}{Colors.BOLD}{parts.group(4)}{Colors.RESET}"
+            )
+    if kind is not None and kind in _TOKEN_STYLES:
+        return paint(token, *_TOKEN_STYLES[kind])
+    return token
+
+
 def colorize_line(line: str) -> str:
-    """
-    Apply granular syntax highlighting to yt-dlp output.
-    Highlights specific keywords, values, and patterns within lines.
-    """
-    # Don't process empty lines
+    """Apply granular syntax highlighting to yt-dlp and ffmpeg output in one pass."""
     if not line.strip():
         return line
 
-    result = line
-
-    # Add vertical spacing (newline) before specific major sections
-    # avoiding newlines before progress bars (which also use [download])
-    if any(
-        header in line
-        for header in [
-            "[ExtractAudio]",
-            "[Metadata]",
-            "[EmbedThumbnail]",
-            "[ThumbnailsConvertor]",
-            "[Merger]",
-            "[FixupM3u8]",
-            "[VideoConvertor]",
-            "[exec]",
-        ]
-    ) or ("[download] Destination:" in line):
-        result = "\n" + result
-
-    # Highlight prefixes/tags first
-    result = re.sub(r"(\[download\])", rf"{Colors.GREEN}\1{Colors.RESET}", result)
-    result = re.sub(
-        r"(\[error\]|\[ERROR\]|ERROR:)",
-        rf"{Colors.RED}{Colors.BOLD}\1{Colors.RESET}",
-        result,
-        flags=re.IGNORECASE,
+    prefix = (
+        "\n"
+        if any(header in line for header in _SECTION_HEADERS) or "[download] Destination:" in line
+        else ""
     )
-    result = re.sub(
-        r"(\[warning\]|\[WARNING\]|WARNING:)",
-        rf"{Colors.YELLOW}\1{Colors.RESET}",
-        result,
-        flags=re.IGNORECASE,
-    )
-    result = re.sub(
-        r"(\[info\]|\[INFO\])", rf"{Colors.CYAN}\1{Colors.RESET}", result, flags=re.IGNORECASE
-    )
-    result = re.sub(
-        r"(\[youtube\]|\[generic\]|\[ExtractAudio\]|\[Merger\]|\[ffmpeg\])",
-        rf"{Colors.BLUE}\1{Colors.RESET}",
-        result,
-    )
-    result = re.sub(
-        r"(\[Metadata\]|\[ThumbnailsConvertor\]|\[EmbedThumbnail\])",
-        rf"{Colors.MAGENTA}\1{Colors.RESET}",
-        result,
-    )
-
-    # Highlight "Downloading item X of Y" - current item in bold cyan, total in yellow
-    result = re.sub(
-        r"(Downloading item\s+)(\d+)(\s+of\s+)(\d+)",
-        rf"{Colors.GREEN}\1{Colors.RESET}{Colors.CYAN}{Colors.BOLD}\2{Colors.RESET}\3{Colors.YELLOW}{Colors.BOLD}\4{Colors.RESET}",
-        result,
-    )
-
-    # Highlight percentages (download progress)
-    result = re.sub(r"\b(\d+\.?\d*%)\b", rf"{Colors.GREEN}{Colors.BOLD}\1{Colors.RESET}", result)
-
-    # Highlight file sizes (e.g., 1.5MiB, 500KiB, 1.2GiB)
-    result = re.sub(
-        r"\b(\d+\.?\d*\s?(?:B|KiB|MiB|GiB|TiB|KB|MB|GB|TB))\b",
-        rf"{Colors.CYAN}\1{Colors.RESET}",
-        result,
-    )
-
-    # Highlight speeds (e.g., 1.5MiB/s)
-    result = re.sub(
-        r"\b(\d+\.?\d*\s?(?:B|KiB|MiB|GiB)/s)\b", rf"{Colors.MAGENTA}\1{Colors.RESET}", result
-    )
-
-    # Highlight time values (e.g., 00:05:30, ETA 00:30)
-    result = re.sub(r"\b(\d{1,2}:\d{2}(?::\d{2})?)\b", rf"{Colors.BLUE}\1{Colors.RESET}", result)
-    result = re.sub(r"\b(ETA)\s+", rf"{Colors.YELLOW}\1{Colors.RESET} ", result)
-
-    # Highlight video IDs and URLs
-    result = re.sub(r"(https?://[^\s]+)", rf"{Colors.CYAN}{Colors.BOLD}\1{Colors.RESET}", result)
-
-    # Highlight common status words
-    result = re.sub(
-        r"\b(Downloading|Extracting|Converting|Merging|Processing|Finished|Complete)\b",
-        rf"{Colors.GREEN}\1{Colors.RESET}",
-        result,
-        flags=re.IGNORECASE,
-    )
-    result = re.sub(
-        r"\b(Failed|Error|Skipping)\b",
-        rf"{Colors.RED}\1{Colors.RESET}",
-        result,
-        flags=re.IGNORECASE,
-    )
-
-    # Highlight file paths (basic detection)
-    result = re.sub(r"([A-Z]:\\[^\s:]+|/[^\s:]+)", rf"{Colors.WHITE}\1{Colors.RESET}", result)
-
-    return result
+    return prefix + _COLORIZE_RE.sub(_style_match, line)
 
 
 def append_log(log_path: Path | None, text: str) -> None:

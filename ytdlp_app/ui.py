@@ -314,9 +314,10 @@ class ConsoleUI:
                 continue
             # The box has one column of border on each side plus a space of padding.
             avail = terminal_columns() - 2
+            idx_width = len(f"{len(options)}.")
             option_lines = []
             for i, opt in enumerate(options, start=1):
-                idx_str = f"{i}."
+                idx_str = f"{i}.".rjust(idx_width)
                 room = max(avail - len(idx_str) - 3, 8)
                 parts = wrap_ansi(opt, room)
                 option_lines.append((idx_str, parts))
@@ -330,11 +331,11 @@ class ConsoleUI:
 
             first = prompt_parts[0]
             self.print(
-                f"\n{Colors.CYAN}┌─ {paint(first, Colors.BOLD)}{Colors.CYAN} "
-                f"{'─' * max(max_len - visible_len(first) - 3, 0)}┐{Colors.RESET}"
+                f"\n{Colors.CYAN}╭─ {paint(first, Colors.BOLD)}{Colors.CYAN} "
+                f"{'─' * max(max_len - visible_len(first) - 3, 0)}╮{Colors.RESET}"
             )
             for extra in prompt_parts[1:]:
-                pad = " " * max(max_len - visible_len(extra) - 2, 0)
+                pad = " " * max(max_len - visible_len(extra) - 1, 0)
                 edge = paint("│", Colors.CYAN)
                 self.print(f"{edge} {paint(extra, Colors.BOLD)}{pad}{edge}")
 
@@ -347,7 +348,7 @@ class ConsoleUI:
                         f"{paint(part, Colors.WHITE)}{' ' * padding}{paint('│', Colors.CYAN)}"
                     )
 
-            self.print(f"{Colors.CYAN}└{'─' * max_len}┘{Colors.RESET}")
+            self.print(f"{Colors.CYAN}╰{'─' * max_len}╯{Colors.RESET}")
 
             n = self._read_choice(len(options))
             if n is not None:

@@ -267,3 +267,46 @@ class TestNumericInput:
 
         assert ConsoleUI().pick("Pick", ["One", "Two"]) == 2
         assert "1-2" in capsys.readouterr().out
+
+
+class TestMenuBoxAlignmentAndHighlighting:
+    """Regressions for ConsoleUI border alignment and single-pass colorize_line()."""
+
+    def use_width(self, monkeypatch: pytest.MonkeyPatch, columns: int) -> None:
+        monkeypatch.setattr(
+            shutil, "get_terminal_size", lambda *_a, **_k: shutil.os.terminal_size((columns, 24))
+        )
+
+    def test_wrapped_pick_prompt_keeps_a_flush_right_border(self, monkeypatch, capsys, env) -> None:
+        self.use_width(monkeypatch, 40)
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+
+        ConsoleUI().pick(
+            "This looks like a playlist. Download entire playlist or just this video?",
+            ["Download entire playlist", "Download only this video"],
+        )
+
+        lines = [ln for ln in capsys.readouterr().out.splitlines() if ln]
+        widths = [visible_len(ln) for ln in lines]
+        assert len(lines) >= 5
+        assert len(set(widths)) == 1, f"ragged box widths: {widths}\n" + "\n".join(lines)
+        assert lines[0].startswith("╭") and lines[-1].startswith("╰")
+
+    def test_colorize_line_highlights_percent_speed_and_url_without_corrupting_ansi(self) -> None:
+        progress = "[download]  42.5% of   12.34MiB at    1.50MiB/s ETA 00:05"
+        colored = logging_utils.colorize_line(progress)
+        assert strip_ansi(colored) == progress
+        assert f"{Colors.GREEN}{Colors.BOLD}42.5%{Colors.RESET}" in colored
+        assert f"{Colors.CYAN}12.34MiB{Colors.RESET}" in colored
+        assert f"{Colors.MAGENTA}1.50MiB/s{Colors.RESET}" in colored
+        assert f"{Colors.YELLOW}ETA{Colors.RESET}" in colored
+        assert f"{Colors.BLUE}00:05{Colors.RESET}" in colored
+
+        err = "ERROR: unable to download https://www.youtube.com/watch?v=abc123"
+        colored_err = logging_utils.colorize_line(err)
+        assert strip_ansi(colored_err) == err
+        assert f"{Colors.RED}{Colors.BOLD}ERROR:{Colors.RESET}" in colored_err
+        assert (
+            f"{Colors.CYAN}{Colors.BOLD}https://www.youtube.com/watch?v=abc123{Colors.RESET}"
+            in colored_err
+        )

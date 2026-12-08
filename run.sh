@@ -37,9 +37,4 @@ elif ! bash install.sh --quiet; then
 fi
 
 # Run the downloader
-echo -e "${CYAN}========================================${NC}"
-echo -e "${CYAN}  ytdlp-downloader${NC}"
-echo -e "${CYAN}========================================${NC}"
-echo ""
-
 exec "$PYTHON" -s downloader.py "$@"

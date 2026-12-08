@@ -347,9 +347,6 @@ def ensure_dirs_interactive(
     save_config(config_file, new_cfg)
 
     ui.print("\n" + paint(t("config_saved"), Colors.GREEN, Colors.BOLD))
-    ui.print("  " + paint(t("config_videos", path=videos_dir), Colors.YELLOW))
-    ui.print("  " + paint(t("config_music", path=music_dir), Colors.YELLOW))
-    ui.print("  " + paint(t("config_file_at", path=config_file), Colors.YELLOW) + "\n")
     announce_paths(videos_dir, music_dir)
 
     return videos_dir, music_dir, new_cfg
