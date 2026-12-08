@@ -40,6 +40,24 @@
       "max_sleep_interval": 45,
       "sleep_subtitles": 5,
       "max_height": 1080
+    },
+    "gif": {
+      "preset": "balanced",
+      "fps": 15,
+      "width": 480,
+      "dither": "sierra2_4a",
+      "loop": 0,
+      "keep_source": false
+    },
+    "notifications": {
+      "enabled": false,
+      "ntfy_topic": null,
+      "ntfy_server": "https://ntfy.sh",
+      "ntfy_token": null,
+      "telegram_bot_token": null,
+      "telegram_chat_id": null,
+      "notify_on_success": true,
+      "notify_on_failure": true
     }
   }
 }

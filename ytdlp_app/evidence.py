@@ -38,24 +38,27 @@ VIDEO_SUFFIXES = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v"})
 AUDIO_SUFFIXES = frozenset(
     {".mp3", ".m4a", ".opus", ".ogg", ".oga", ".flac", ".wav", ".aac", ".webm", ".mka"}
 )
+GIF_SUFFIXES = frozenset({".gif"})
 _SUFFIXES: dict[DownloadMode | None, frozenset[str]] = {
     DownloadMode.VIDEO: VIDEO_SUFFIXES,
     DownloadMode.ARCHIVE: VIDEO_SUFFIXES,
     DownloadMode.AUDIO: AUDIO_SUFFIXES,
-    None: VIDEO_SUFFIXES | AUDIO_SUFFIXES,
+    DownloadMode.GIF: GIF_SUFFIXES,
+    None: VIDEO_SUFFIXES | AUDIO_SUFFIXES | GIF_SUFFIXES,
 }
 
 #: Intermediate files: yt-dlp's unmerged format streams (``.f137.mp4``) and ``.temp`` files,
 #: and the MP4 compatibility step's work file (``.compat.mp4``), left behind when a
 #: conversion is killed. ``.part`` and ``.ytdl`` never end in a media suffix, so the suffix
 #: check drops them.
-_LEFTOVER = re.compile(r"\.(?:f\d+(?:-\w+)?|temp|compat)\.[^.]+$", re.IGNORECASE)
+_LEFTOVER = re.compile(r"\.(?:f\d+(?:-\w+)?|temp|compat|tmp)\.[^.]+$", re.IGNORECASE)
 
 #: The archive name suffix of each mode (see planning.archive_file_name).
 _ARCHIVE_SUFFIX_MODES = (
     ("_mp4", DownloadMode.VIDEO),
     ("_mp3", DownloadMode.AUDIO),
     ("_archive", DownloadMode.ARCHIVE),
+    ("_gif", DownloadMode.GIF),
 )
 
 
@@ -176,6 +179,7 @@ def locate(
 
 __all__ = [
     "AUDIO_SUFFIXES",
+    "GIF_SUFFIXES",
     "VIDEO_SUFFIXES",
     "Evidence",
     "EvidenceStatus",

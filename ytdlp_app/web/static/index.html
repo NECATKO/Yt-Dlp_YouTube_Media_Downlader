@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="session-token" content="__SESSION_TOKEN__" />
+  <title>yt-dlp Studio — Media Downloader &amp; GIF Maker</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 4 20 12 6 20 6 4"></polygon>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">yt-dlp Studio <span id="app-version" class="version-pill">v—</span></div>
+          <div class="brand-sub">YouTube Media Downloader &amp; 2-Pass GIF Converter</div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="tool-pills" id="tool-pills">
+          <span class="pill" data-tool="yt_dlp"><span class="dot"></span>yt-dlp</span>
+          <span class="pill" data-tool="ffmpeg"><span class="dot"></span>ffmpeg</span>
+          <span class="pill" data-tool="deno"><span class="dot"></span>Deno</span>
+        </div>
+        <button id="phone-btn" class="btn btn-ghost btn-sm phone-btn" type="button" title="Connect from phone (QR &amp; PIN)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+            <line x1="12" y1="18" x2="12.01" y2="18"></line>
+          </svg>
+          <span>Phone</span>
+          <span id="phone-dot" class="dot" hidden></span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle dark/light theme" aria-label="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <button id="shutdown-btn" class="icon-btn" type="button" title="Stop yt-dlp Studio server" aria-label="Stop server">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+            <line x1="12" y1="2" x2="12" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="download" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        URL Download
+      </button>
+      <button class="tab" data-tab="local-gif" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9l5 3-5 3V9z"/></svg>
+        Local Video → GIF
+      </button>
+      <button class="tab" data-tab="gallery" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+        GIF Gallery
+        <span id="gallery-count" class="count-badge">0</span>
+      </button>
+      <button class="tab" data-tab="settings" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Archives &amp; Settings
+      </button>
+    </nav>
+
+    <main class="workspace">
+      <div class="main-col">
+        <!-- TAB 1: URL DOWNLOAD -->
+        <section id="tab-download" class="tab-panel active">
+          <div class="card">
+            <div class="card-head">
+              <h2>Download from URL</h2>
+              <span class="hint">YouTube videos, playlists, channels, or other yt-dlp sites</span>
+            </div>
+
+            <form id="download-form" class="stack">
+              <div class="field">
+                <label for="dl-url">Video, Playlist, or Channel URL</label>
+                <div class="input-row">
+                  <input id="dl-url" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required />
+                  <button type="button" id="dl-paste" class="btn btn-ghost">Paste</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Output Mode</label>
+                <div class="mode-grid" id="dl-mode-grid">
+                  <button type="button" class="mode-card active" data-mode="mp4">
+                    <span class="mode-title">Video</span>
+                    <span class="mode-desc">MP4 / MKV</span>
+                  </button>
+                  <button type="button" class="mode-card" data-mode="mp3">
+                    <span class="mode-title">Audio</span>
+                    <span class="mode-desc" id="dl-audio-label">MP3</span>
+                  </button>
+                  <button type="button" class="mode-card" data-mode="gif">
+                    <span class="mode-title">Animated GIF</span>
+                    <span class="mode-desc">2-Pass Palette + Trim</span>
+                  </button>
+                  <button type="button" class="mode-card" data-mode="archive">
+                    <span class="mode-title">Archive</span>
+                    <span class="mode-desc">Full Channel / Metadata</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- VIDEO OPTIONS -->
+              <div id="opts-mp4" class="subpanel">
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="dl-profile">Video Profile</label>
+                    <select id="dl-profile">
+                      <option value="compatibility">Compatibility (H.264 + AAC in MP4, ≤1080p)</option>
+                      <option value="quality">Quality (Best codecs, no re-encode)</option>
+                    </select>
+                  </div>
+                  <div class="field" id="dl-container-wrap" hidden>
+                    <label for="dl-container">Container</label>
+                    <select id="dl-container">
+                      <option value="mkv">MKV (always works)</option>
+                      <option value="mp4">MP4 (remux)</option>
+                    </select>
+                  </div>
+                </div>
+                <label class="checkbox-row">
+                  <input id="dl-playlist-mp4" type="checkbox" />
+                  <span>If URL is a playlist or channel, download the entire list</span>
+                </label>
+              </div>
+
+              <!-- AUDIO OPTIONS -->
+              <div id="opts-mp3" class="subpanel" hidden>
+                <p class="note">Extracts the best audio stream and converts it to <strong id="audio-note-fmt">MP3</strong> with metadata and cover art (configure format in <em>Settings</em>).</p>
+                <label class="checkbox-row">
+                  <input id="dl-playlist-mp3" type="checkbox" />
+                  <span>If URL is a playlist or channel, download the entire list</span>
+                </label>
+              </div>
+
+              <!-- URL GIF OPTIONS -->
+              <div id="opts-gif" class="subpanel" hidden>
+                <div class="field">
+                  <label>GIF Quality Preset</label>
+                  <div class="preset-grid" data-scope="url">
+                    <button type="button" class="preset-card" data-preset="small">
+                      <strong>Small</strong>
+                      <span>10 FPS · 360px</span>
+                    </button>
+                    <button type="button" class="preset-card active" data-preset="balanced">
+                      <strong>Balanced</strong>
+                      <span>15 FPS · 480px</span>
+                    </button>
+                    <button type="button" class="preset-card" data-preset="high">
+                      <strong>High</strong>
+                      <span>20 FPS · 720px</span>
+                    </button>
+                    <button type="button" class="preset-card" data-preset="custom">
+                      <strong>Custom</strong>
+                      <span>Manual FPS / px</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="url-gif-custom" class="grid-3" hidden>
+                  <div class="field">
+                    <label for="url-gif-fps">FPS (1–60)</label>
+                    <input id="url-gif-fps" type="number" min="1" max="60" value="15" />
+                  </div>
+                  <div class="field">
+                    <label for="url-gif-width">Width px (blank = orig)</label>
+                    <input id="url-gif-width" type="number" min="64" max="1920" value="480" placeholder="Original" />
+                  </div>
+                  <div class="field">
+                    <label for="url-gif-dither">Dither</label>
+                    <select id="url-gif-dither">
+                      <option value="sierra2_4a">sierra2_4a (balanced)</option>
+                      <option value="floyd_steinberg">floyd_steinberg (sharp)</option>
+                      <option value="bayer:bayer_scale=4">bayer (compact)</option>
+                      <option value="sierra2">sierra2</option>
+                      <option value="none">none</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="url-gif-start">Start Time <span class="muted">(optional, e.g. 00:12 or 12.5)</span></label>
+                    <input id="url-gif-start" type="text" placeholder="Beginning (0:00)" />
+                  </div>
+                  <div class="field">
+                    <label for="url-gif-end">End Time <span class="muted">(optional, e.g. 00:18 or 18)</span></label>
+                    <input id="url-gif-end" type="text" placeholder="End of video" />
+                  </div>
+                </div>
+
+                <div class="inline-checks">
+                  <label class="checkbox-row">
+                    <input id="url-gif-keep" type="checkbox" />
+                    <span>Also keep the downloaded source video</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <input id="url-gif-loop" type="checkbox" checked />
+                    <span>Loop GIF forever</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- ARCHIVE OPTIONS -->
+              <div id="opts-archive" class="subpanel" hidden>
+                <p class="note">Preserves the whole channel (Videos, Shorts, Live) or single video in MKV with description, info JSON, thumbnail, and English subtitles, paced to avoid rate limits.</p>
+              </div>
+
+              <div class="actions">
+                <button id="dl-submit" type="submit" class="btn btn-primary">Start Download</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- TAB 2: LOCAL VIDEO TO GIF -->
+        <section id="tab-local-gif" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>Local Video → Animated GIF</h2>
+              <span class="hint">2-pass FFmpeg palette generation with live frame trimming</span>
+            </div>
+
+            <div class="stack">
+              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a video file or click to browse">
+                <input id="local-file-input" type="file" accept="video/*,.mkv,.webm,.mov,.avi,.flv,.ts,.gif" hidden />
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                <div class="dropzone-title">Drop a video file here, or <span class="link-like">browse files</span></div>
+                <div class="dropzone-sub">MP4, MKV, WebM, MOV, AVI — streams straight to disk</div>
+                <div id="upload-progress-wrap" class="upload-bar-wrap" hidden>
+                  <div class="progress-track"><div id="upload-progress-fill" class="progress-fill"></div></div>
+                  <span id="upload-progress-text" class="muted">Uploading...</span>
+                </div>
+              </div>
+
+              <div class="divider-label"><span>or use a local file path directly (no copy)</span></div>
+
+              <div class="input-row">
+                <input id="local-path-input" type="text" placeholder="/path/to/video.mp4 or C:\Users\...\clip.mkv" />
+                <button id="local-probe-btn" type="button" class="btn btn-ghost">Load Path</button>
+              </div>
+
+              <!-- VIDEO PREVIEW PLAYER -->
+              <div id="local-preview-box" class="video-preview-box" hidden>
+                <video id="local-video-player" controls preload="metadata"></video>
+                <div class="video-meta-bar">
+                  <div id="local-video-meta" class="meta-chips"></div>
+                  <div class="trim-capture-btns">
+                    <button type="button" id="btn-mark-start" class="btn btn-sm btn-ghost">Set Start at Current Time</button>
+                    <button type="button" id="btn-mark-end" class="btn btn-sm btn-ghost">Set End at Current Time</button>
+                    <button type="button" id="btn-clear-trim" class="btn btn-sm btn-ghost">Reset Trim</button>
+                  </div>
+                </div>
+              </div>
+
+              <form id="local-gif-form" class="stack">
+                <div class="field">
+                  <label>GIF Quality Preset</label>
+                  <div class="preset-grid" data-scope="local">
+                    <button type="button" class="preset-card" data-preset="small">
+                      <strong>Small</strong>
+                      <span>10 FPS · 360px</span>
+                    </button>
+                    <button type="button" class="preset-card active" data-preset="balanced">
+                      <strong>Balanced</strong>
+                      <span>15 FPS · 480px</span>
+                    </button>
+                    <button type="button" class="preset-card" data-preset="high">
+                      <strong>High</strong>
+                      <span>20 FPS · 720px</span>
+                    </button>
+                    <button type="button" class="preset-card" data-preset="custom">
+                      <strong>Custom</strong>
+                      <span>Manual FPS / px</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="local-gif-custom" class="grid-3" hidden>
+                  <div class="field">
+                    <label for="local-gif-fps">FPS (1–60)</label>
+                    <input id="local-gif-fps" type="number" min="1" max="60" value="15" />
+                  </div>
+                  <div class="field">
+                    <label for="local-gif-width">Width px (blank = orig)</label>
+                    <input id="local-gif-width" type="number" min="64" max="1920" value="480" placeholder="Original" />
+                  </div>
+                  <div class="field">
+                    <label for="local-gif-dither">Dither</label>
+                    <select id="local-gif-dither">
+                      <option value="sierra2_4a">sierra2_4a (balanced)</option>
+                      <option value="floyd_steinberg">floyd_steinberg (sharp)</option>
+                      <option value="bayer:bayer_scale=4">bayer (compact)</option>
+                      <option value="sierra2">sierra2</option>
+                      <option value="none">none</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="local-gif-start">Start Time <span class="muted">(optional)</span></label>
+                    <input id="local-gif-start" type="text" placeholder="00:00" />
+                  </div>
+                  <div class="field">
+                    <label for="local-gif-end">End Time <span class="muted">(optional)</span></label>
+                    <input id="local-gif-end" type="text" placeholder="Full video" />
+                  </div>
+                </div>
+
+                <div class="inline-checks">
+                  <label class="checkbox-row">
+                    <input id="local-gif-loop" type="checkbox" checked />
+                    <span>Loop GIF forever</span>
+                  </label>
+                  <span id="local-trim-duration" class="clip-pill" hidden></span>
+                </div>
+
+                <div class="actions">
+                  <button id="local-gif-submit" type="submit" class="btn btn-primary" disabled>Convert to GIF</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: GIF GALLERY -->
+        <section id="tab-gallery" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>GIF Gallery</h2>
+                <span class="hint" id="gallery-folder-label">Saved in GIFs folder</span>
+              </div>
+              <button type="button" id="gallery-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+            <div id="gallery-grid" class="gallery-grid"></div>
+            <div id="gallery-empty" class="empty-state" hidden>
+              No GIFs created yet. Convert a local video or download a clip as GIF to see it here!
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: ARCHIVES & SETTINGS -->
+        <section id="tab-settings" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Phone Push Notifications</h2>
+                <span class="hint">Get alerted on your phone when a download or GIF finishes (ntfy or Telegram)</span>
+              </div>
+              <button type="button" id="notif-test-btn" class="btn btn-ghost btn-sm">Send Test</button>
+            </div>
+            <form id="notif-form" class="stack">
+              <div class="inline-checks">
+                <label class="checkbox-row">
+                  <input id="notif-enabled" type="checkbox" />
+                  <span><strong>Enable phone notifications</strong></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="notif-on-success" type="checkbox" checked />
+                  <span>On completion</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="notif-on-failure" type="checkbox" checked />
+                  <span>On failure / rate limit</span>
+                </label>
+              </div>
+
+              <div class="subpanel">
+                <div class="small"><strong>ntfy (easiest — free app, no account required)</strong></div>
+                <p class="note">Install the <strong>ntfy</strong> app on iOS/Android, pick any hard-to-guess topic name below, and subscribe to that same topic in the app.</p>
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="notif-ntfy-topic">Topic Name</label>
+                    <input id="notif-ntfy-topic" type="text" placeholder="e.g. ytdlp-myphone-8472" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-ntfy-server">ntfy Server</label>
+                    <input id="notif-ntfy-server" type="url" placeholder="https://ntfy.sh" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-ntfy-token">Access Token <span class="muted">(optional)</span></label>
+                    <input id="notif-ntfy-token" type="password" placeholder="Optional bearer token" autocomplete="off" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="small"><strong>Telegram Bot (optional)</strong></div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="notif-tg-token">Bot Token <span class="muted">(from @BotFather)</span></label>
+                    <input id="notif-tg-token" type="password" placeholder="123456:ABC-DEF..." autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-tg-chat">Chat ID <span class="muted">(digits)</span></label>
+                    <input id="notif-tg-chat" type="text" placeholder="e.g. 123456789" autocomplete="off" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button type="submit" class="btn btn-primary">Save Notifications</button>
+                <span id="notif-feedback" class="feedback-msg"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Archive Check &amp; Repair</h2>
+                <span class="hint">Verify download archives against files on disk</span>
+              </div>
+              <div class="btn-group">
+                <button type="button" id="audit-check-btn" class="btn btn-ghost btn-sm">Check Archives</button>
+                <button type="button" id="audit-repair-btn" class="btn btn-warn btn-sm" hidden>Repair Missing</button>
+              </div>
+            </div>
+            <div id="audit-results" class="audit-list">
+              <p class="muted">Click <strong>Check Archives</strong> to compare recorded downloads with files on disk.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Settings</h2>
+                <span class="hint" id="settings-path-label">Saved to config.json</span>
+              </div>
+            </div>
+            <form id="settings-form" class="stack">
+              <div class="grid-2">
+                <div class="field">
+                  <label for="set-videos-dir">Videos Folder</label>
+                  <input id="set-videos-dir" type="text" required />
+                </div>
+                <div class="field">
+                  <label for="set-music-dir">Music Folder</label>
+                  <input id="set-music-dir" type="text" required />
+                </div>
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label for="set-video-max-height">Video Max Height</label>
+                  <select id="set-video-max-height">
+                    <option value="">Unlimited</option>
+                    <option value="1080">1080p</option>
+                    <option value="1440">1440p</option>
+                    <option value="2160">2160p (4K)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-audio-format">Audio Format</label>
+                  <select id="set-audio-format">
+                    <option value="mp3">MP3</option>
+                    <option value="m4a">M4A</option>
+                    <option value="opus">OPUS</option>
+                    <option value="flac">FLAC</option>
+                    <option value="wav">WAV</option>
+                    <option value="best">Best (source)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-audio-quality">Audio Quality (0 best – 9 worst)</label>
+                  <input id="set-audio-quality" type="number" min="0" max="9" />
+                </div>
+              </div>
+
+              <div class="grid-3">
+                <div class="field">
+                  <label for="set-gif-preset">Default GIF Preset</label>
+                  <select id="set-gif-preset">
+                    <option value="small">Small</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="high">High</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-gif-fps">Default Custom FPS</label>
+                  <input id="set-gif-fps" type="number" min="1" max="60" />
+                </div>
+                <div class="field">
+                  <label for="set-gif-width">Default Custom Width (px)</label>
+                  <input id="set-gif-width" type="number" min="64" max="1920" placeholder="Original" />
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="set-rate-limit">Speed Limit <span class="muted">(e.g. 2M, 500K)</span></label>
+                  <input id="set-rate-limit" type="text" placeholder="Unlimited" />
+                </div>
+                <div class="field">
+                  <label for="set-proxy">Proxy URL <span class="muted">(optional)</span></label>
+                  <input id="set-proxy" type="text" placeholder="http://127.0.0.1:8080" />
+                </div>
+              </div>
+
+              <div class="inline-checks">
+                <label class="checkbox-row">
+                  <input id="set-embed-thumb" type="checkbox" />
+                  <span>Embed thumbnails in videos</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="set-embed-subs" type="checkbox" />
+                  <span>Embed subtitles in videos</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="set-gif-keep-source" type="checkbox" />
+                  <span>Keep source video on URL → GIF</span>
+                </label>
+              </div>
+
+              <div class="actions">
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+                <span id="settings-feedback" class="feedback-msg"></span>
+              </div>
+            </form>
+          </div>
+        </section>
+      </div>
+
+      <!-- SIDEBAR: LIVE JOB MONITOR & OUTPUTS -->
+      <aside class="side-col">
+        <div class="card activity-card">
+          <div class="card-head">
+            <h2>Live Activity</h2>
+            <button id="cancel-job-btn" type="button" class="btn btn-danger btn-sm" hidden>Cancel</button>
+          </div>
+
+          <div id="active-job-empty" class="empty-state compact">
+            Start a download or GIF conversion to monitor progress and preview results here.
+          </div>
+
+          <div id="active-job-box" class="active-job" hidden>
+            <div class="job-header">
+              <span id="job-status-badge" class="status-badge">Running</span>
+              <span id="job-stage" class="job-stage">Starting...</span>
+            </div>
+            <div id="job-title" class="job-title"></div>
+
+            <div class="progress-wrap">
+              <div class="progress-track">
+                <div id="job-progress-fill" class="progress-fill"></div>
+              </div>
+              <span id="job-progress-pct" class="progress-pct">0%</span>
+            </div>
+
+            <div id="job-summary" class="job-summary"></div>
+            <div id="job-outputs" class="job-outputs"></div>
+
+            <details class="log-details" open>
+              <summary>Command Output</summary>
+              <pre id="job-logs" class="log-console"></pre>
+            </details>
+          </div>
+        </div>
+
+        <div class="card history-card">
+          <div class="card-head">
+            <h3>Session Jobs</h3>
+          </div>
+          <div id="job-history" class="history-list">
+            <div class="muted small">No jobs yet in this session.</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- PHONE / QR ACCESS MODAL -->
+  <div id="phone-modal" class="modal" hidden>
+    <div class="modal-backdrop"></div>
+    <div class="modal-card phone-modal-card">
+      <div class="modal-head">
+        <strong>Connect from Your Phone</strong>
+        <button id="phone-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body phone-modal-body" id="phone-modal-body">
+        <p class="muted">Loading network addresses...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIGHTBOX MODAL FOR GIF PREVIEW -->
+  <div id="gif-modal" class="modal" hidden>
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="modal-gif-name"></strong>
+        <button id="modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <img id="modal-gif-img" alt="Animated GIF preview" />
+      </div>
+      <div class="modal-foot">
+        <span id="modal-gif-meta" class="muted small"></span>
+        <div class="btn-group">
+          <button id="modal-copy-path" type="button" class="btn btn-ghost btn-sm">Copy Path</button>
+          <a id="modal-download" class="btn btn-primary btn-sm" download>Download GIF</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

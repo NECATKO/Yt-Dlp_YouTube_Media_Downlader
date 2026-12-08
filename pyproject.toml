@@ -74,7 +74,7 @@ where = ["."]
 include = ["ytdlp_app*"]
 
 [tool.setuptools.package-data]
-ytdlp_app = ["py.typed", "locales/*.json", "plugins/**/*.py"]
+ytdlp_app = ["py.typed", "locales/*.json", "plugins/**/*.py", "web/static/*"]
 
 # ============================================================================
 # pytest configuration

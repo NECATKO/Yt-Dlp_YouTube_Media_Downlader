@@ -6,11 +6,13 @@ A portable console application that wraps yt-dlp and ffmpeg. Runs in the Windows
 
 ## Features
 - **Fully portable (Windows, Linux)**: On first launch Python, yt-dlp, ffmpeg and Deno are downloaded *into the program folder*. No administrator rights, nothing installed on the system; copy the folder to a USB stick or another PC and it keeps working
-- **Interactive prompts**: Choose MP4/MP3/Archive mode, playlist vs single video, and quality profiles
+- **Browser-based local Web GUI**: Launch with `downloader.py gui` (or `bash run-gui.sh` / `Run_GUI.bat` / Desktop shortcut, or type `w` at the URL prompt). Zero extra dependencies, dark/light theme, drag-and-drop video trimming, live job progress & cancel, animated GIF preview & gallery, archive repair, visual `config.json` settings editor, **PIN-protected phone access with QR code** (`--lan`, Tailscale/Wi-Fi), and **phone push notifications** (`ntfy` / `Telegram`)
+- **Animated GIF converter**: Convert either a local video file or a downloaded video URL into a crisp 2-pass palette GIF (`palettegen` + `paletteuse`), with quality presets (*Small / Balanced / High*), custom FPS & width, and optional start–end trimming
+- **Interactive prompts**: Choose MP4/MP3/Archive/GIF mode, playlist vs single video, and quality profiles
 - **Honest results**: a run is judged by what it left behind (the download archive and the files), not by yt-dlp's exit code; you are told what was downloaded, what was already there, what failed and what is missing
 - **Archive mode**: Preserve a whole channel (or a single video) with its description, subtitles, thumbnail and metadata, paced to avoid rate limits and IP bans
 - **Archive check and repair**: compare the archives with the files on disk, preview a repair, redownload what is missing (type `a` at the URL prompt, or `downloader.py audit`)
-- **Settings in one file**: download folders, proxy, speed limit, audio format, subtitles, resolution limits and the archive waits are in `config.json` (see [Settings](#settings))
+- **Settings in one file**: download folders, proxy, speed limit, audio format, subtitles, resolution limits, GIF defaults and the archive waits are in `config.json` (see [Settings](#settings))
 - **Colorized output**: Syntax-highlighted console output on a terminal; plain text when redirected or when `NO_COLOR` is set
 - **Session continuity**: Download multiple URLs in a single session without restarting
 
@@ -159,9 +161,10 @@ Everything is in `config.json`, written with all its defaults on first launch; e
 | File | Description |
 |------|-------------|
 | `Run.bat` / `run.sh` | One-click start (Windows / Linux). Sets up or refreshes the portable runtime and launches the app; Both return the app's exit code; `Run.bat` waits for a key only when started without arguments, so `Run.bat audit ...` works in scripts. |
+| `Run_GUI.bat` / `run-gui.sh` | One-click Web GUI launcher (`yt-dlp Studio`). Opens the existing tab if already running on port 8765. Listens on `127.0.0.1` only; add `--lan` for PIN-protected phone access. |
 | `install.ps1` / `install.sh` | Sets up the portable runtime in `runtime/`. Safe to rerun. |
 | `runtime.lock` | Pinned URLs and SHA-256 checksums of the portable Python, ffmpeg and Deno. |
-| `downloader.py` | Entry point that calls `ytdlp_app.app.run()`. `downloader.py audit ...` runs the archive check. |
+| `downloader.py` | Entry point that calls `ytdlp_app.app.run()`. Subcommands: `gui` (local Web GUI), `shortcut` (create Desktop shortcut), `audit` (archive check). |
 | `ytdlp_app/` | Python package with modular components (see below). |
 
 ### ytdlp_app/ modules

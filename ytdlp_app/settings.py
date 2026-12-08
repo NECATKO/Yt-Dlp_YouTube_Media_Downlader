@@ -30,8 +30,22 @@ MAX_RETRIES: Final = 1000
 #: The resolution caps the app offers. None (no cap) is always allowed.
 ALLOWED_MAX_HEIGHTS: Final[tuple[int, ...]] = (1080, 1440, 2160)
 
+#: Quality presets for GIF conversion.
+GIF_PRESETS: Final[tuple[str, ...]] = ("small", "balanced", "high")
+
+#: Supported ffmpeg paletteuse dither settings.
+GIF_DITHERS: Final[tuple[str, ...]] = (
+    "sierra2_4a",
+    "floyd_steinberg",
+    "bayer:bayer_scale=4",
+    "sierra2",
+    "heckbert",
+    "none",
+)
+
 _RATE_LIMIT_RE = re.compile(r"^\d+(?:\.\d+)?[KMGkmg]?$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_TELEGRAM_CHAT_ID_RE = re.compile(r"^-?\d+$")
 _INFINITE_SPELLINGS: Final = frozenset({"infinite", "inf", "infinity"})
 
 #: The templates shipped up to config_version 1. They name a file by title alone
@@ -833,6 +847,228 @@ class OutputSettings:
         return {key: getattr(self, key) for key in self._KEYS}
 
 
+def _optional_gif_width(
+    section: dict[str, Any],
+    key: str,
+    default: int | None,
+    path: str,
+    issues: list[SettingsIssue] | None,
+) -> int | None:
+    """Read GIF width in [64, 1920], or None for original video width."""
+    if key not in section:
+        return default
+    value = section[key]
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and 64 <= value <= 1920:
+        return value
+    _report(issues, path, f"expected 64-1920 or null, found {value!r}", default)
+    return default
+
+
+@dataclass
+class GifSettings:
+    """Default settings for video-to-GIF conversion.
+
+    Attributes:
+        preset: Default quality preset ('small', 'balanced', or 'high').
+        fps: Frames per second (1-60).
+        width: Output width in pixels (64-1920), or None to keep original width.
+        dither: FFmpeg paletteuse dither algorithm.
+        loop: Loop count (0 = forever, -1 = no loop, positive = N times).
+        keep_source: When downloading a URL as GIF, keep the source video file too.
+    """
+
+    preset: str = "balanced"
+    fps: int = 15
+    width: int | None = 480
+    dither: str = "sierra2_4a"
+    loop: int = 0
+    keep_source: bool = False
+
+    @classmethod
+    def from_dict(
+        cls, data: dict[str, Any], issues: list[SettingsIssue] | None = None
+    ) -> GifSettings:
+        """Create GIF settings, replacing unusable values with defaults."""
+        d = cls()
+        return cls(
+            preset=_choice(data, "preset", d.preset, GIF_PRESETS, "gif.preset", issues),
+            fps=int(
+                _number(
+                    data,
+                    "fps",
+                    d.fps,
+                    "gif.fps",
+                    issues,
+                    low=1,
+                    high=60,
+                    integer=True,
+                )
+            ),
+            width=_optional_gif_width(data, "width", d.width, "gif.width", issues),
+            dither=_choice(data, "dither", d.dither, GIF_DITHERS, "gif.dither", issues),
+            loop=int(
+                _number(
+                    data,
+                    "loop",
+                    d.loop,
+                    "gif.loop",
+                    issues,
+                    low=-1,
+                    high=1000,
+                    integer=True,
+                )
+            ),
+            keep_source=_bool(data, "keep_source", d.keep_source, "gif.keep_source", issues),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert GIF settings to a dictionary."""
+        return {
+            "preset": self.preset,
+            "fps": self.fps,
+            "width": self.width,
+            "dither": self.dither,
+            "loop": self.loop,
+            "keep_source": self.keep_source,
+        }
+
+
+def _check_http_url(value: object) -> str | None:
+    text = check_proxy(value)
+    if text is None or not text.lower().startswith(("http://", "https://")):
+        return None
+    return text
+
+
+def _check_telegram_chat_id(value: object) -> str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or _CONTROL_CHARS_RE.search(text):
+        return None
+    return text if _TELEGRAM_CHAT_ID_RE.match(text) else None
+
+
+def _check_token(value: object) -> str | None:
+    """An API/auth token: non-empty string without whitespace or control characters."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or _CONTROL_CHARS_RE.search(text) or re.search(r"\s", text):
+        return None
+    return text
+
+
+@dataclass
+class NotificationSettings:
+    """Phone push notification settings (ntfy and/or Telegram Bot API).
+
+    Attributes:
+        enabled: Master toggle for automatic notifications.
+        ntfy_topic: ntfy topic name (or full topic URL), or None.
+        ntfy_server: Base URL of the ntfy server (default ``https://ntfy.sh``).
+        ntfy_token: Optional bearer token for protected ntfy topics.
+        telegram_bot_token: Optional Telegram Bot API token.
+        telegram_chat_id: Optional Telegram chat ID (digits, may start with ``-``).
+        notify_on_success: Send notifications on completed downloads/GIFs.
+        notify_on_failure: Send notifications on failures, partial runs, or bans.
+    """
+
+    enabled: bool = False
+    ntfy_topic: str | None = None
+    ntfy_server: str = "https://ntfy.sh"
+    ntfy_token: str | None = None
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    notify_on_success: bool = True
+    notify_on_failure: bool = True
+
+    @property
+    def has_channel(self) -> bool:
+        """Whether at least one delivery channel (ntfy or Telegram) is configured."""
+        return bool(self.ntfy_topic or (self.telegram_bot_token and self.telegram_chat_id))
+
+    @classmethod
+    def from_dict(
+        cls, data: dict[str, Any], issues: list[SettingsIssue] | None = None
+    ) -> NotificationSettings:
+        """Create notification settings, replacing unusable values with defaults."""
+        d = cls()
+        raw_server = data.get("ntfy_server")
+        if raw_server is None or (isinstance(raw_server, str) and not raw_server.strip()):
+            server = d.ntfy_server
+        else:
+            checked_server = _check_http_url(raw_server)
+            if checked_server is None:
+                _report(
+                    issues,
+                    "notifications.ntfy_server",
+                    f"expected an http:// or https:// URL, found {raw_server!r}",
+                    d.ntfy_server,
+                )
+                server = d.ntfy_server
+            else:
+                server = checked_server.rstrip("/")
+
+        return cls(
+            enabled=_bool(data, "enabled", d.enabled, "notifications.enabled", issues),
+            ntfy_topic=_optional_text(
+                data, "ntfy_topic", "notifications.ntfy_topic", issues, check=check_proxy
+            ),
+            ntfy_server=server,
+            ntfy_token=_optional_text(
+                data, "ntfy_token", "notifications.ntfy_token", issues, check=_check_token
+            ),
+            telegram_bot_token=_optional_text(
+                data,
+                "telegram_bot_token",
+                "notifications.telegram_bot_token",
+                issues,
+                check=_check_token,
+            ),
+            telegram_chat_id=_optional_text(
+                data,
+                "telegram_chat_id",
+                "notifications.telegram_chat_id",
+                issues,
+                check=_check_telegram_chat_id,
+            ),
+            notify_on_success=_bool(
+                data,
+                "notify_on_success",
+                d.notify_on_success,
+                "notifications.notify_on_success",
+                issues,
+            ),
+            notify_on_failure=_bool(
+                data,
+                "notify_on_failure",
+                d.notify_on_failure,
+                "notifications.notify_on_failure",
+                issues,
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert notification settings to a dictionary."""
+        return {
+            "enabled": self.enabled,
+            "ntfy_topic": self.ntfy_topic,
+            "ntfy_server": self.ntfy_server,
+            "ntfy_token": self.ntfy_token,
+            "telegram_bot_token": self.telegram_bot_token,
+            "telegram_chat_id": self.telegram_chat_id,
+            "notify_on_success": self.notify_on_success,
+            "notify_on_failure": self.notify_on_failure,
+        }
+
+
 @dataclass
 class AppSettings:
     """Complete application settings.
@@ -847,6 +1083,8 @@ class AppSettings:
         video: Video download settings.
         output: Output template settings.
         archive: Archive mode pacing.
+        gif: Default video-to-GIF conversion settings.
+        notifications: Phone notification settings (ntfy / Telegram).
     """
 
     download: DownloadSettings = field(default_factory=DownloadSettings)
@@ -854,6 +1092,8 @@ class AppSettings:
     video: VideoSettings = field(default_factory=VideoSettings)
     output: OutputSettings = field(default_factory=OutputSettings)
     archive: ArchiveSettings = field(default_factory=ArchiveSettings)
+    gif: GifSettings = field(default_factory=GifSettings)
+    notifications: NotificationSettings = field(default_factory=NotificationSettings)
 
     @classmethod
     def from_dict(
@@ -878,6 +1118,10 @@ class AppSettings:
             video=VideoSettings.from_dict(_section(data, "video", issues), issues),
             output=OutputSettings.from_dict(_section(data, "output", issues), issues),
             archive=ArchiveSettings.from_dict(_section(data, "archive", issues), issues),
+            gif=GifSettings.from_dict(_section(data, "gif", issues), issues),
+            notifications=NotificationSettings.from_dict(
+                _section(data, "notifications", issues), issues
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -892,4 +1136,6 @@ class AppSettings:
             "video": self.video.to_dict(),
             "output": self.output.to_dict(),
             "archive": self.archive.to_dict(),
+            "gif": self.gif.to_dict(),
+            "notifications": self.notifications.to_dict(),
         }

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import contextlib
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
@@ -15,7 +17,9 @@ from .config import (
     load_settings,
     migrate_config,
     normalize_user_path,
+    save_config,
     save_settings,
+    to_config_path,
 )
 from .i18n import t
 from .logging_utils import Colors, log_error, now_stamp, paint
@@ -104,6 +108,109 @@ def _folders_for_audit(
     return pick("videos_dir", default_videos), pick("music_dir", default_music)
 
 
+def _gui_command(
+    argv: Sequence[str],
+    *,
+    cfg: dict[str, Any],
+    paths: AppPaths,
+    app_name: str,
+    portable_dir: Path | None,
+    ui: UI,
+) -> int:
+    """Launch the browser-based local Web GUI."""
+    from .web.server import DEFAULT_HOST, DEFAULT_PORT, WebAppState, serve_web_gui  # noqa: PLC0415
+
+    parser = argparse.ArgumentParser(
+        prog="downloader.py gui",
+        description="Start the local browser-based Web GUI.",
+    )
+    parser.add_argument(
+        "--host", default=None, help="Bind host (default: 127.0.0.1, or 0.0.0.0 with --lan)"
+    )
+    parser.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help="Bind port (default: 8765, 0 = auto)"
+    )
+    parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="Allow phone/network access over Tailscale or LAN (protected by a 6-digit PIN)",
+    )
+    parser.add_argument(
+        "--pin",
+        default=None,
+        help="Custom PIN for phone/LAN access (default: random 6-digit PIN when --lan is set)",
+    )
+    parser.add_argument(
+        "--no-browser", action="store_true", help="Do not open the web browser automatically"
+    )
+    parsed = parser.parse_args(list(argv))
+
+    bind_host = (
+        parsed.host if parsed.host is not None else ("0.0.0.0" if parsed.lan else DEFAULT_HOST)
+    )
+    allow_lan = bool(parsed.lan or bind_host not in {"127.0.0.1", "localhost", "::1"})
+
+    videos, music = _folders_for_audit(cfg, paths.app_dir, portable_dir)
+    videos.mkdir(parents=True, exist_ok=True)
+    music.mkdir(parents=True, exist_ok=True)
+
+    issues: list[SettingsIssue] = []
+    settings = load_settings(cfg, issues)
+    _print_settings_issues(ui, issues)
+    register_proxy(settings.download.proxy)
+
+    # Persist defaults on first GUI launch so the settings editor sees a complete config.json.
+    if "videos_dir" not in cfg or "music_dir" not in cfg:
+        base = paths.config_file.parent
+        cfg = {
+            **cfg,
+            "app": app_name,
+            "videos_dir": to_config_path(videos, base),
+            "music_dir": to_config_path(music, base),
+            "saved_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        with contextlib.suppress(OSError):
+            save_config(paths.config_file, cfg)
+    if "settings" not in cfg:
+        with contextlib.suppress(OSError):
+            save_settings(paths.config_file, cfg, settings)
+
+    user_config = UserConfig(
+        app=str(cfg.get("app") or app_name),
+        videos_dir=videos,
+        music_dir=music,
+        saved_at=(cfg.get("saved_at") or None),
+    )
+    state = WebAppState(
+        paths=paths,
+        cfg=cfg,
+        user_config=user_config,
+        settings=settings,
+        portable=portable_dir is not None,
+        allow_lan=allow_lan,
+    )
+    if parsed.pin:
+        state.access_pin = str(parsed.pin).strip()
+
+    def announce(url: str) -> None:
+        ui.print(paint(t("web_starting", url=url), Colors.CYAN))
+        if allow_lan:
+            phone = state.phone_payload()
+            ui.print(paint(f"Phone access PIN: {phone['pin']}", Colors.YELLOW, Colors.BOLD))
+            for ep in phone["endpoints"]:
+                ui.print(paint(f"  {ep['label']}: {ep['quick_url']}", Colors.GREEN))
+
+    code = serve_web_gui(
+        state,
+        host=bind_host,
+        port=parsed.port,
+        open_browser=not parsed.no_browser,
+        on_ready=announce,
+    )
+    ui.print(paint(t("web_stopped"), Colors.YELLOW))
+    return code
+
+
 def run(argv: Sequence[str] | None = None) -> int:
     make_streams_forgiving(sys.stdout, sys.stderr)
     args = list(sys.argv[1:] if argv is None else argv)
@@ -138,6 +245,23 @@ def run(argv: Sequence[str] | None = None) -> int:
             # The archive check: no prompts, nothing changed without --apply.
             videos, music = _folders_for_audit(cfg, app_dir, portable_dir)
             return audit_command(args[1:], paths, UserConfig(app_name, videos, music))
+
+        if args and args[0] in {"gui", "--gui", "web"}:
+            return _gui_command(
+                args[1:],
+                cfg=cfg,
+                paths=paths,
+                app_name=app_name,
+                portable_dir=portable_dir,
+                ui=ui,
+            )
+
+        if args and args[0] == "shortcut":
+            from .shortcut import create_desktop_shortcut  # noqa: PLC0415
+
+            shortcut_path = create_desktop_shortcut(portable_dir or Path.cwd())
+            ui.print(paint(f"Desktop shortcut created: {shortcut_path}", Colors.GREEN, Colors.BOLD))
+            return 0
 
         if migration_notes:
             ui.print(paint(t("config_migrated", count=len(migration_notes)), Colors.CYAN))

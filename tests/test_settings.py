@@ -162,8 +162,19 @@ class TestAppSettings:
         settings = AppSettings()
         data = settings.to_dict()
 
-        assert set(data) == {"download", "audio", "video", "output", "archive"}
+        assert set(data) == {
+            "download",
+            "audio",
+            "video",
+            "output",
+            "archive",
+            "gif",
+            "notifications",
+        }
         assert data["download"]["concurrent_fragments"] == 4
+        assert data["gif"]["preset"] == "balanced"
+        assert data["gif"]["fps"] == 15
+        assert data["gif"]["width"] == 480
 
     def test_roundtrip(self) -> None:
         """Test dict -> settings -> dict preserves values."""

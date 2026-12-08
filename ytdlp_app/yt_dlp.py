@@ -323,3 +323,42 @@ class CommandBuilder:
         so the target format follows whatever the user configured.
         """
         return self._assemble(["yt-dlp", "-f", "bestaudio/best"], DownloadMode.AUDIO)
+
+    def build_gif_source(
+        self,
+        *,
+        section: str | None = None,
+        max_height: int | None = 1080,
+        use_archive: bool = False,
+    ) -> list[str]:
+        """Build command to download a video stream suitable for GIF conversion.
+
+        Audio is omitted because GIFs are silent; video-only streams are smaller and
+        faster to download, with a fallback to combined streams when no video-only
+        rendition exists. When ``section`` is given (e.g. ``"*10-20"``), yt-dlp uses
+        ffmpeg to download only that clip range.
+        """
+        cap = _height_filter(self._cap(max_height))
+        fmt = f"bv*{cap}/b{cap}"
+        playlist_flag = "--yes-playlist" if self.is_playlist else "--no-playlist"
+        cmd: list[str] = [
+            "yt-dlp",
+            *self.network.download_args(),
+            "-f",
+            fmt,
+            *self.stability_args,
+        ]
+        if section:
+            cmd.extend(["--download-sections", section, "--force-keyframes-at-cuts"])
+        cmd.extend(
+            [
+                *plugin_dirs_args(),
+                *ledger_args(self.manifest_path, self.app_dir),
+                "-o",
+                self.output_template,
+            ]
+        )
+        if use_archive:
+            cmd.extend(["--download-archive", str(self.archive_path)])
+        cmd.extend(["--progress", playlist_flag, self.url])
+        return cmd

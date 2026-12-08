@@ -13,7 +13,7 @@ from ytdlp_app.settings import AppSettings
 
 ROOT = Path(__file__).resolve().parent.parent
 
-BASH_SCRIPTS = ("run.sh", "install.sh")
+BASH_SCRIPTS = ("run.sh", "run-gui.sh", "install.sh")
 
 
 def strip_powershell(text: str) -> str:

@@ -1,0 +1,915 @@
+"""Background job runner and SSE event hub for the local Web GUI."""
+
+from __future__ import annotations
+
+import contextlib
+import queue
+import re
+import shutil
+import threading
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..evidence import MediaIndex, locate
+from ..exceptions import ValidationError
+from ..exec import BAN_RETURN_CODE, run_capture, run_cmd_tee
+from ..gif import (
+    GifCancelledError,
+    GifError,
+    GifOptions,
+    GifResult,
+    convert_video_to_gif,
+    parse_timestamp,
+    probe_video,
+    resolve_gif_output_path,
+)
+from ..logging_utils import append_log, now_stamp, strip_ansi
+from ..models import ContainerChoice, DownloadMode, ProfileChoice
+from ..netctx import LISTING_TIMEOUT_SECONDS, NetworkContext
+from ..notify import NotificationEvent, notify_async
+from ..outcome import RunStatus, StageReport, describe, evaluate, read_manifest
+from ..planning import plan_targets
+from ..playlist import (
+    PlaylistListing,
+    channel_id_from_url,
+    channel_root_url,
+    fetch_listing,
+    get_playlist_id,
+    is_channel_url,
+    is_playlist_url,
+    read_archive_ids,
+    video_id_from_url,
+)
+from ..preflight import ListingStatus, guarded_listing
+from ..redact import redact_secrets, register_proxy
+from ..system import (
+    MIN_YTDLP_VERSION,
+    deno_available,
+    ffmpeg_available,
+    refresh_tool_cache,
+    yt_dlp_available,
+    ytdlp_too_old,
+    ytdlp_version,
+)
+from ..validators import validate_url
+from ..yt_dlp import CommandBuilder
+
+if TYPE_CHECKING:
+    from ..models import AppPaths, UserConfig
+    from ..settings import AppSettings, NotificationSettings
+
+#: Maximum number of log lines retained in memory per job.
+_MAX_JOB_LOGS = 500
+
+#: Matches yt-dlp progress percentages such as "[download]  42.5% of ...".
+_YTDLP_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+
+#: Matches ffmpeg progress timestamp "time=00:01:23.45".
+_FFMPEG_TIME_RE = re.compile(r"time=(\d+:\d{2}:\d{2}(?:\.\d+)?)")
+
+#: Matches ffmpeg video file extensions when scanning a temporary work folder.
+_TEMP_VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".flv"})
+
+
+def _iso_now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _safe_stem(name: str) -> str:
+    """Turn a user-supplied filename into a safe file stem for GIF output."""
+    stem = Path(name).stem.strip()
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")
+    return cleaned[:140] if cleaned else "video"
+
+
+def _unique_path(folder: Path, filename: str) -> Path:
+    """Return a non-existing path inside ``folder`` based on ``filename``."""
+    base = Path(filename)
+    candidate = folder / base.name
+    counter = 1
+    while candidate.exists():
+        candidate = folder / f"{base.stem}_{counter}{base.suffix}"
+        counter += 1
+    return candidate
+
+
+@dataclass
+class JobRecord:
+    """State and output history for a single Web GUI background job."""
+
+    id: str
+    kind: str
+    mode: str
+    title: str
+    status: str = "running"
+    stage: str = "Starting..."
+    progress: float | None = None
+    created_at: str = field(default_factory=_iso_now)
+    finished_at: str | None = None
+    logs: list[str] = field(default_factory=list)
+    summary: list[dict[str, str]] = field(default_factory=list)
+    error: str | None = None
+    log_path: str | None = None
+    output_files: list[dict[str, Any]] = field(default_factory=list)
+    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def to_dict(self, *, include_logs: bool = True) -> dict[str, Any]:
+        """Serialize job state for JSON responses."""
+        data: dict[str, Any] = {
+            "id": self.id,
+            "kind": self.kind,
+            "mode": self.mode,
+            "title": self.title,
+            "status": self.status,
+            "stage": self.stage,
+            "progress": round(self.progress, 1) if self.progress is not None else None,
+            "created_at": self.created_at,
+            "finished_at": self.finished_at,
+            "summary": list(self.summary),
+            "error": self.error,
+            "log_path": self.log_path,
+            "output_files": list(self.output_files),
+        }
+        if include_logs:
+            data["logs"] = list(self.logs)
+        return data
+
+
+class WebJobSink:
+    """OutputSink that forwards command output and parsed progress into a JobRecord."""
+
+    def __init__(
+        self,
+        manager: JobManager,
+        job_id: str,
+        *,
+        progress_offset: float = 0.0,
+        progress_span: float = 100.0,
+        expected_duration: float | None = None,
+    ) -> None:
+        self._manager = manager
+        self._job_id = job_id
+        self.progress_offset = progress_offset
+        self.progress_span = progress_span
+        self.expected_duration = expected_duration
+
+    def set_window(
+        self,
+        *,
+        offset: float,
+        span: float,
+        stage: str | None = None,
+        expected_duration: float | None = None,
+    ) -> None:
+        """Adjust how raw command progress maps onto overall job progress."""
+        self.progress_offset = offset
+        self.progress_span = span
+        if expected_duration is not None:
+            self.expected_duration = expected_duration
+        if stage is not None:
+            self._manager._update_job(self._job_id, stage=stage, progress=offset)
+
+    def _parse_progress(self, plain: str) -> float | None:
+        if "[gif] Pass 1/2" in plain:
+            self._manager._update_job(self._job_id, stage="Pass 1/2: Generating color palette...")
+            return None
+        if "[gif] Pass 2/2" in plain:
+            self._manager._update_job(self._job_id, stage="Pass 2/2: Encoding animated GIF...")
+            return None
+
+        match_pct = _YTDLP_PCT_RE.search(plain)
+        if match_pct:
+            raw = min(max(float(match_pct.group(1)), 0.0), 100.0)
+            return self.progress_offset + (raw / 100.0) * self.progress_span
+
+        if self.expected_duration and self.expected_duration > 0:
+            match_time = _FFMPEG_TIME_RE.search(plain)
+            if match_time:
+                try:
+                    secs = parse_timestamp(match_time.group(1))
+                except ValidationError:
+                    return None
+                frac = min(max(secs / self.expected_duration, 0.0), 1.0)
+                return self.progress_offset + frac * self.progress_span
+        return None
+
+    def write(self, text: str, *, end: str = "\n") -> None:
+        del end
+        plain = redact_secrets(strip_ansi(text))
+        for raw_line in plain.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            pct = self._parse_progress(line)
+            self._manager._append_log(self._job_id, line, progress=pct)
+
+    def progress(self, line: str) -> None:
+        plain = redact_secrets(strip_ansi(line)).strip()
+        if not plain:
+            return
+        pct = self._parse_progress(plain)
+        self._manager._emit_progress(self._job_id, plain, progress=pct)
+
+
+def _gif_output_payload(result: GifResult) -> dict[str, Any]:
+    data = result.to_dict()
+    encoded = urllib.parse.quote(result.output.name)
+    data["url"] = f"/api/gifs/{encoded}"
+    data["download_url"] = f"/api/gifs/{encoded}?download=1"
+    return data
+
+
+class JobManager:
+    """Runs downloads and GIF conversions in background threads with SSE updates."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, JobRecord] = {}
+        self._order: list[str] = []
+        self._subscribers: dict[str, list[queue.Queue[dict[str, Any] | None]]] = {}
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._jobs[jid].to_dict(include_logs=False) for jid in reversed(self._order)]
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.to_dict(include_logs=True) if job else None
+
+    def cancel_job(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return False
+            job.cancel.set()
+            if job.status == "running":
+                job.stage = "Cancelling..."
+                self._broadcast_locked(
+                    job_id, {"type": "status", "status": job.status, "stage": job.stage}
+                )
+            return True
+
+    def cancel_all(self) -> None:
+        with self._lock:
+            for job in self._jobs.values():
+                job.cancel.set()
+
+    def subscribe(
+        self, job_id: str
+    ) -> tuple[dict[str, Any] | None, queue.Queue[dict[str, Any] | None]]:
+        q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=256)
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None, q
+            snapshot = job.to_dict(include_logs=True)
+            if job.status in ("queued", "running"):
+                self._subscribers.setdefault(job_id, []).append(q)
+            else:
+                q.put_nowait(None)
+            return snapshot, q
+
+    def unsubscribe(self, job_id: str, q: queue.Queue[dict[str, Any] | None]) -> None:
+        with self._lock:
+            subs = self._subscribers.get(job_id)
+            if subs and q in subs:
+                subs.remove(q)
+
+    def _broadcast_locked(self, job_id: str, event: dict[str, Any] | None) -> None:
+        subs = self._subscribers.get(job_id, [])
+        for q in list(subs):
+            with contextlib.suppress(queue.Full):
+                q.put_nowait(event)
+
+    def _append_log(self, job_id: str, line: str, *, progress: float | None = None) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            job.logs.append(line)
+            if len(job.logs) > _MAX_JOB_LOGS:
+                del job.logs[: len(job.logs) - _MAX_JOB_LOGS]
+            if progress is not None:
+                job.progress = max(job.progress or 0.0, min(progress, 99.5))
+            self._broadcast_locked(
+                job_id,
+                {
+                    "type": "log",
+                    "line": line,
+                    "progress": round(job.progress, 1) if job.progress is not None else None,
+                    "stage": job.stage,
+                },
+            )
+
+    def _emit_progress(self, job_id: str, line: str, *, progress: float | None = None) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            if progress is not None:
+                job.progress = max(job.progress or 0.0, min(progress, 99.5))
+            self._broadcast_locked(
+                job_id,
+                {
+                    "type": "progress",
+                    "line": line,
+                    "progress": round(job.progress, 1) if job.progress is not None else None,
+                    "stage": job.stage,
+                },
+            )
+
+    def _update_job(
+        self,
+        job_id: str,
+        *,
+        stage: str | None = None,
+        progress: float | None = None,
+        log_path: Path | None = None,
+    ) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            if stage is not None:
+                job.stage = stage
+            if progress is not None:
+                job.progress = progress
+            if log_path is not None:
+                job.log_path = str(log_path)
+            self._broadcast_locked(
+                job_id,
+                {
+                    "type": "status",
+                    "status": job.status,
+                    "stage": job.stage,
+                    "progress": round(job.progress, 1) if job.progress is not None else None,
+                },
+            )
+
+    def _finish_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        stage: str,
+        summary: list[dict[str, str]] | None = None,
+        error: str | None = None,
+        output_files: list[dict[str, Any]] | None = None,
+        notifications: NotificationSettings | None = None,
+    ) -> None:
+        notify_event: NotificationEvent | None = None
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return
+            job.status = status
+            job.stage = stage
+            job.finished_at = _iso_now()
+            if status == "completed":
+                job.progress = 100.0
+            if summary is not None:
+                job.summary = summary
+            if error is not None:
+                job.error = redact_secrets(error)
+            if output_files is not None:
+                job.output_files = output_files
+            payload = {"type": "done", "job": job.to_dict(include_logs=False)}
+            self._broadcast_locked(job_id, payload)
+            self._broadcast_locked(job_id, None)
+            self._subscribers.pop(job_id, None)
+
+            if notifications is not None and status in ("completed", "partial", "failed", "banned"):
+                mode_label = job.mode.upper() if job.mode else "JOB"
+                title_map = {
+                    "completed": f"yt-dlp Studio: {mode_label} Ready",
+                    "partial": f"yt-dlp Studio: {mode_label} Partial",
+                    "failed": f"yt-dlp Studio: {mode_label} Failed",
+                    "banned": "yt-dlp Studio: YouTube Rate Limited",
+                }
+                detail_lines = [s["text"] for s in job.summary]
+                if job.error and job.error not in detail_lines:
+                    detail_lines.append(job.error)
+                body = f"{job.title}\n" + "\n".join(detail_lines[:3])
+                notify_event = NotificationEvent(
+                    title=title_map[status],
+                    message=body.strip(),
+                    status=status,
+                    mode=job.mode,
+                )
+
+        if notifications is not None and notify_event is not None:
+            notify_async(notifications, notify_event)
+
+    def _create_job(self, kind: str, mode: str, title: str) -> JobRecord:
+        job_id = uuid.uuid4().hex[:12]
+        job = JobRecord(id=job_id, kind=kind, mode=mode, title=title)
+        with self._lock:
+            self._jobs[job_id] = job
+            self._order.append(job_id)
+        return job
+
+    def start_local_gif(
+        self,
+        *,
+        source: Path,
+        options: GifOptions,
+        config: UserConfig,
+        paths: AppPaths,
+        display_name: str | None = None,
+        notifications: NotificationSettings | None = None,
+    ) -> JobRecord:
+        """Start converting a local video file to an animated GIF."""
+        options.validate()
+        title = display_name or source.name
+        job = self._create_job("local_gif", "gif", title)
+
+        def worker() -> None:
+            refresh_tool_cache()
+            gifs_dir = config.videos_dir / "GIFs"
+            gifs_dir.mkdir(parents=True, exist_ok=True)
+            paths.logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = paths.logs_dir / f"gif_local_{now_stamp()}.log"
+            self._update_job(job.id, stage="Probing source video...", log_path=log_path)
+
+            if not ffmpeg_available():
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error="ffmpeg not found. Install ffmpeg or run the installer first.",
+                    notifications=notifications,
+                )
+                return
+
+            info = probe_video(source)
+            expected_dur = options.clip_duration
+            if expected_dur is None and info and info.duration:
+                expected_dur = max(0.1, info.duration - (options.start_seconds or 0.0))
+
+            stem_source = Path(f"{_safe_stem(display_name)}.mp4") if display_name else source
+            output_path = resolve_gif_output_path(stem_source, gifs_dir, trim_tag=options.trim_tag)
+            sink = WebJobSink(
+                self,
+                job.id,
+                progress_offset=0.0,
+                progress_span=98.0,
+                expected_duration=expected_dur,
+            )
+
+            append_log(
+                log_path,
+                f"[{_iso_now()}] LOCAL_GIF source={source} output={output_path} "
+                f"options={options.summary()}\n",
+            )
+            self._append_log(job.id, f"Source: {title}")
+            self._append_log(job.id, f"Options: {options.summary()}")
+            self._update_job(job.id, stage="Pass 1/2: Generating color palette...", progress=5.0)
+
+            try:
+                result = convert_video_to_gif(
+                    source,
+                    gifs_dir,
+                    options,
+                    log_path=log_path,
+                    sink=sink,
+                    cancel=job.cancel,
+                    output_path=output_path,
+                )
+            except GifCancelledError:
+                self._finish_job(
+                    job.id,
+                    status="cancelled",
+                    stage="Cancelled",
+                    summary=[{"kind": "warn", "text": "GIF conversion cancelled."}],
+                )
+                return
+            except (GifError, ValidationError, OSError) as ex:
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error=str(ex),
+                    notifications=notifications,
+                )
+                return
+
+            payload = _gif_output_payload(result)
+            self._append_log(job.id, f"Saved GIF: {result.output}")
+            self._finish_job(
+                job.id,
+                status="completed",
+                stage="Completed",
+                summary=[
+                    {
+                        "kind": "ok",
+                        "text": f"GIF created: {result.output.name}",
+                    }
+                ],
+                output_files=[payload],
+                notifications=notifications,
+            )
+
+        threading.Thread(target=worker, name=f"job-{job.id}", daemon=True).start()
+        return job
+
+    def start_download(
+        self,
+        *,
+        raw_url: str,
+        mode: DownloadMode,
+        config: UserConfig,
+        paths: AppPaths,
+        settings: AppSettings,
+        playlist_all: bool = False,
+        mp4_profile: ProfileChoice = ProfileChoice.COMPATIBILITY,
+        remux_container: ContainerChoice = ContainerChoice.MKV,
+        gif_options: GifOptions | None = None,
+    ) -> JobRecord:
+        """Start a URL download job (Video, Audio, Archive, or URL -> GIF)."""
+        url = validate_url(raw_url)
+        if mode == DownloadMode.GIF:
+            opts = gif_options or GifOptions.from_settings(settings.gif)
+            opts.validate()
+        else:
+            opts = None
+
+        job = self._create_job("download", str(mode), url)
+
+        def worker() -> None:
+            refresh_tool_cache()
+            register_proxy(settings.download.proxy)
+
+            if not yt_dlp_available():
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error="yt-dlp not found. Please run the installer first.",
+                    notifications=settings.notifications,
+                )
+                return
+            version = ytdlp_version()
+            if ytdlp_too_old(version):
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error=(
+                        f"yt-dlp {version} is too old; minimum required is {MIN_YTDLP_VERSION}."
+                    ),
+                    notifications=settings.notifications,
+                )
+                return
+            if mode == DownloadMode.GIF and not ffmpeg_available():
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error="GIF conversion requires ffmpeg. Install ffmpeg first.",
+                    notifications=settings.notifications,
+                )
+                return
+
+            if mode == DownloadMode.GIF:
+                assert opts is not None
+                self._run_url_gif_job(
+                    job,
+                    url=url,
+                    options=opts,
+                    config=config,
+                    paths=paths,
+                    settings=settings,
+                )
+            else:
+                self._run_standard_download_job(
+                    job,
+                    url=url,
+                    mode=mode,
+                    config=config,
+                    paths=paths,
+                    settings=settings,
+                    playlist_all=playlist_all,
+                    mp4_profile=mp4_profile,
+                    remux_container=remux_container,
+                )
+
+        threading.Thread(target=worker, name=f"job-{job.id}", daemon=True).start()
+        return job
+
+    def _run_url_gif_job(
+        self,
+        job: JobRecord,
+        *,
+        url: str,
+        options: GifOptions,
+        config: UserConfig,
+        paths: AppPaths,
+        settings: AppSettings,
+    ) -> None:
+        gifs_dir = config.videos_dir / "GIFs"
+        gifs_dir.mkdir(parents=True, exist_ok=True)
+        paths.logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = paths.logs_dir / f"yt-dlp_gif_single_{now_stamp()}.log"
+        self._update_job(job.id, stage="Downloading video for GIF...", log_path=log_path)
+
+        work_dir = gifs_dir / f".work_{job.id}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        deno_ok = deno_available()
+        section = options.download_section_spec
+        download_cap = options.recommended_download_height(settings.video.max_height)
+
+        sink = WebJobSink(self, job.id, progress_offset=0.0, progress_span=55.0)
+        builder = CommandBuilder(
+            url=url,
+            output_template=str(work_dir / settings.output.single_video_template),
+            archive_path=work_dir / "gif_work.txt",
+            is_playlist=False,
+            use_deno=deno_ok,
+            settings=settings,
+            app_dir=paths.app_dir,
+        )
+        cmd = builder.build_gif_source(section=section, max_height=download_cap, use_archive=False)
+
+        append_log(
+            log_path,
+            f"[{_iso_now()}] URL_GIF url={url} options={options.summary()} section={section}\n",
+        )
+        self._append_log(job.id, f"GIF options: {options.summary()}")
+
+        try:
+            rc = run_cmd_tee(cmd, log_path, sink=sink, cancel=job.cancel)
+            if rc == 130 or job.cancel.is_set():
+                self._finish_job(
+                    job.id,
+                    status="cancelled",
+                    stage="Cancelled",
+                    summary=[{"kind": "warn", "text": "Download cancelled."}],
+                )
+                return
+            if rc == BAN_RETURN_CODE:
+                self._finish_job(
+                    job.id,
+                    status="banned",
+                    stage="Rate limited",
+                    error="YouTube temporarily blocked requests. Try again later.",
+                    notifications=settings.notifications,
+                )
+                return
+
+            manifest = read_manifest(builder.manifest_path)
+            downloaded = [p for p in manifest.values() if p.is_file()]
+            if not downloaded:
+                downloaded = sorted(
+                    p
+                    for p in work_dir.rglob("*")
+                    if p.is_file() and p.suffix.lower() in _TEMP_VIDEO_EXTS
+                )
+            if not downloaded:
+                self._finish_job(
+                    job.id,
+                    status="failed",
+                    stage="Failed",
+                    error="No video file was downloaded to convert into a GIF.",
+                    notifications=settings.notifications,
+                )
+                return
+
+            source_video = downloaded[0]
+            conv_opts = options.without_trim() if section else options
+            output_path = resolve_gif_output_path(source_video, gifs_dir, trim_tag=options.trim_tag)
+            info = probe_video(source_video)
+            expected_dur = options.clip_duration or (info.duration if info else None)
+            sink.set_window(
+                offset=55.0,
+                span=44.0,
+                stage="Pass 1/2: Generating color palette...",
+                expected_duration=expected_dur,
+            )
+
+            result = convert_video_to_gif(
+                source_video,
+                gifs_dir,
+                conv_opts,
+                log_path=log_path,
+                sink=sink,
+                cancel=job.cancel,
+                output_path=output_path,
+            )
+
+            summary = [{"kind": "ok", "text": f"GIF created: {result.output.name}"}]
+            if options.keep_source:
+                keep_dir = config.videos_dir / "Downloaded Videos"
+                keep_dir.mkdir(parents=True, exist_ok=True)
+                kept = _unique_path(keep_dir, source_video.name)
+                shutil.move(str(source_video), str(kept))
+                summary.append({"kind": "info", "text": f"Source video kept: {kept}"})
+
+            self._finish_job(
+                job.id,
+                status="completed",
+                stage="Completed",
+                summary=summary,
+                output_files=[_gif_output_payload(result)],
+                notifications=settings.notifications,
+            )
+        except GifCancelledError:
+            self._finish_job(
+                job.id,
+                status="cancelled",
+                stage="Cancelled",
+                summary=[{"kind": "warn", "text": "GIF conversion cancelled."}],
+            )
+        except (GifError, ValidationError, OSError) as ex:
+            self._finish_job(
+                job.id,
+                status="failed",
+                stage="Failed",
+                error=str(ex),
+                notifications=settings.notifications,
+            )
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _run_standard_download_job(
+        self,
+        job: JobRecord,
+        *,
+        url: str,
+        mode: DownloadMode,
+        config: UserConfig,
+        paths: AppPaths,
+        settings: AppSettings,
+        playlist_all: bool,
+        mp4_profile: ProfileChoice,
+        remux_container: ContainerChoice,
+    ) -> None:
+        archive_mode = mode == DownloadMode.ARCHIVE
+        entered_url = url
+        if archive_mode:
+            url = channel_root_url(url) or url
+            if url != entered_url:
+                self._append_log(
+                    job.id,
+                    f"Archive mode widened channel URL: {entered_url} -> {url}",
+                )
+
+        playlist_like = is_playlist_url(url)
+        channel_archive = archive_mode and is_channel_url(url)
+        is_playlist = playlist_like and (channel_archive or playlist_all)
+        is_channel = is_playlist and is_channel_url(url)
+        playlist_id = get_playlist_id(url) if is_playlist else None
+
+        paths.archives_dir.mkdir(parents=True, exist_ok=True)
+        paths.logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = (
+            paths.logs_dir
+            / f"yt-dlp_{mode}_{'playlist' if is_playlist else 'single'}_{now_stamp()}.log"
+        )
+        self._update_job(job.id, stage="Preparing download...", log_path=log_path)
+
+        deno_ok = deno_available()
+        network = NetworkContext(settings, deno_ok)
+
+        listing: PlaylistListing | None = None
+        if is_playlist:
+            self._update_job(job.id, stage="Reading playlist / channel entries...")
+            guarded = guarded_listing(
+                lambda: fetch_listing(
+                    url,
+                    network.listing_args(archive=archive_mode),
+                    lambda cmd: run_capture(
+                        cmd, timeout=LISTING_TIMEOUT_SECONDS, cancel=job.cancel
+                    ),
+                ),
+                log_path,
+            )
+            if guarded.status is ListingStatus.INTERRUPTED:
+                self._finish_job(
+                    job.id,
+                    status="cancelled",
+                    stage="Cancelled",
+                    summary=[{"kind": "warn", "text": "Operation cancelled."}],
+                )
+                return
+            if guarded.status is ListingStatus.BAN:
+                self._finish_job(
+                    job.id,
+                    status="banned",
+                    stage="Rate limited",
+                    error="YouTube temporarily blocked requests during listing.",
+                    notifications=settings.notifications,
+                )
+                return
+            listing = guarded.value
+
+        key = playlist_id
+        if is_channel:
+            key = (
+                channel_id_from_url(url)
+                or (listing.channel_id if listing else None)
+                or get_playlist_id(url)
+            )
+        try:
+            targets = plan_targets(
+                mode=mode,
+                is_playlist=is_playlist,
+                is_channel=is_channel,
+                key=key,
+                config=config,
+                settings=settings,
+                archives_dir=paths.archives_dir,
+                legacy_key=get_playlist_id(url) if is_channel else None,
+            )
+        except ValidationError as ex:
+            self._finish_job(
+                job.id,
+                status="failed",
+                stage="Failed",
+                error=str(ex),
+                notifications=settings.notifications,
+            )
+            return
+
+        targets.base_dir.mkdir(parents=True, exist_ok=True)
+        cmd_builder = CommandBuilder(
+            url=url,
+            output_template=targets.output_template,
+            archive_path=targets.archive_path,
+            is_playlist=is_playlist,
+            use_deno=deno_ok,
+            settings=settings,
+            app_dir=paths.app_dir,
+        )
+        if mode == DownloadMode.VIDEO and mp4_profile == ProfileChoice.COMPATIBILITY:
+            saved = settings.video.max_height
+            cmd_builder.set_max_height(min(saved or 1080, 1080))
+
+        if mode == DownloadMode.ARCHIVE:
+            cmd = cmd_builder.build_archive()
+            stop_on_ban = True
+        elif mode == DownloadMode.VIDEO:
+            if mp4_profile == ProfileChoice.COMPATIBILITY:
+                cmd = cmd_builder.build_mp4_compatibility()
+            elif remux_container == ContainerChoice.MKV:
+                cmd = cmd_builder.build_mp4_quality_mkv()
+            else:
+                cmd = cmd_builder.build_mp4_quality_remux()
+            stop_on_ban = False
+        else:
+            cmd = cmd_builder.build_mp3()
+            stop_on_ban = False
+
+        archive_before = read_archive_ids(targets.archive_path)
+        sink = WebJobSink(self, job.id, progress_offset=0.0, progress_span=100.0)
+        self._update_job(job.id, stage=f"Downloading ({mode})...")
+
+        rc = run_cmd_tee(cmd, log_path, stop_on_ban=stop_on_ban, sink=sink, cancel=job.cancel)
+        report = StageReport(
+            (rc,),
+            banned=rc == BAN_RETURN_CODE,
+            cancelled=rc == 130 or job.cancel.is_set(),
+        )
+
+        entries = listing.entries if listing is not None else []
+        expected_ids: list[str] | None
+        if is_playlist:
+            expected_ids = [e.id for e in entries if e.id] if listing else None
+        else:
+            single_id = video_id_from_url(url)
+            expected_ids = [single_id] if single_id else None
+
+        media = MediaIndex([targets.base_dir])
+        outcome = evaluate(
+            stage_codes=report.codes,
+            archive_before=archive_before,
+            archive_after=read_archive_ids(targets.archive_path),
+            manifest=read_manifest(cmd_builder.manifest_path),
+            expected_ids=expected_ids,
+            banned=report.banned,
+            cancelled=report.cancelled,
+            locate=lambda ident, path: locate(ident, path, mode=mode, index=media).status,
+        )
+        summary = [{"kind": kind, "text": text} for kind, text in describe(outcome)]
+        status_map = {
+            RunStatus.SUCCESS: ("completed", "Completed"),
+            RunStatus.PARTIAL: ("partial", "Finished with problems"),
+            RunStatus.FAILED: ("failed", "Failed"),
+            RunStatus.BANNED: ("banned", "Rate limited"),
+            RunStatus.CANCELLED: ("cancelled", "Cancelled"),
+        }
+        job_status, stage = status_map[outcome.status]
+        self._finish_job(
+            job.id,
+            status=job_status,
+            stage=stage,
+            summary=summary,
+            error=summary[0]["text"]
+            if outcome.status in (RunStatus.FAILED, RunStatus.BANNED)
+            else None,
+            notifications=settings.notifications,
+        )

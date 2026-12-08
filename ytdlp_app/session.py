@@ -7,6 +7,7 @@ download process coordination.
 from __future__ import annotations
 
 import re
+import shutil
 from datetime import datetime
 from enum import IntEnum
 from typing import TYPE_CHECKING, TypeVar
@@ -15,6 +16,23 @@ from .archive_audit import run_menu as run_archive_tools
 from .evidence import MediaIndex, locate
 from .exceptions import ValidationError
 from .exec import BAN_RETURN_CODE, run_capture, run_cmd_tee
+from .gif import (
+    MAX_FPS,
+    MAX_WIDTH,
+    MIN_FPS,
+    MIN_WIDTH,
+    GifCancelledError,
+    GifError,
+    GifOptions,
+    GifPreset,
+    convert_video_to_gif,
+    format_timestamp,
+    looks_like_local_video,
+    parse_timestamp,
+    probe_video,
+    resolve_gif_output_path,
+    validate_local_video,
+)
 from .i18n import t
 from .logging_utils import Colors, append_log, log_error, now_stamp, paint
 from .models import (
@@ -22,6 +40,7 @@ from .models import (
     ContainerChoice,
     DownloadMode,
     DownloadPlan,
+    GifPresetChoice,
     ModeChoice,
     PlaylistChoice,
     PlaylistEntry,
@@ -29,6 +48,7 @@ from .models import (
     UserConfig,
 )
 from .netctx import LISTING_TIMEOUT_SECONDS, NetworkContext
+from .notify import NotificationEvent, notify_async
 from .outcome import RunOutcome, RunStatus, StageReport, describe, evaluate, read_manifest
 from .planning import plan_targets
 from .playlist import (
@@ -43,7 +63,7 @@ from .playlist import (
     read_archive_ids,
     video_id_from_url,
 )
-from .preflight import ListingStatus, confirm_disk_space, guarded_listing
+from .preflight import ListingStatus, confirm_disk_space, format_size, guarded_listing
 from .redact import redact_secrets, register_proxy
 from .settings import AppSettings
 from .system import (
@@ -73,6 +93,12 @@ _T = TypeVar("_T")
 #: Typed at the URL prompt to open the archive tools (check, repair, download again).
 ARCHIVE_TOOLS_SHORTCUT = "a"
 
+#: Typed at the URL prompt to convert a local video file to an animated GIF.
+GIF_TOOLS_SHORTCUT = "g"
+
+#: Typed at the URL prompt to launch the browser-based local Web GUI.
+WEB_GUI_SHORTCUTS = frozenset({"w", "gui"})
+
 #: The compatibility profile asks for H.264, which YouTube mostly serves up to 1080p.
 COMPAT_MAX_HEIGHT = 1080
 
@@ -81,7 +107,11 @@ _MODE_BY_CHOICE = {
     ModeChoice.VIDEO: DownloadMode.VIDEO,
     ModeChoice.AUDIO: DownloadMode.AUDIO,
     ModeChoice.ARCHIVE: DownloadMode.ARCHIVE,
+    ModeChoice.GIF: DownloadMode.GIF,
 }
+
+#: Video extensions looked for when finding the source downloaded for a GIF run.
+_GIF_WORK_VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".flv"})
 
 
 class CycleOutcome(IntEnum):
@@ -288,7 +318,8 @@ class InteractiveSession:
     def _ask_url(self) -> str | None:
         """Prompt for a URL until a usable one is given.
 
-        Also accepts the archive tools shortcut, handling it before returning.
+        Also accepts shortcuts for archive tools (``a``), local video to GIF (``g``),
+        Web GUI (``w``), or a dragged/typed path to an existing local video file.
 
         Returns:
             The validated URL, or None when the user asked to exit.
@@ -298,8 +329,19 @@ class InteractiveSession:
             if not raw:
                 self.ui.print(t("error_no_url"))
                 return None
-            if raw.strip().lower() == ARCHIVE_TOOLS_SHORTCUT:
+            lowered = raw.strip().lower()
+            if lowered == ARCHIVE_TOOLS_SHORTCUT:
                 run_archive_tools(self.ui, self.paths, self.config)
+                continue
+            if lowered == GIF_TOOLS_SHORTCUT:
+                self._run_local_gif_flow()
+                continue
+            if lowered in WEB_GUI_SHORTCUTS:
+                self._launch_web_gui()
+                continue
+            local_video = looks_like_local_video(raw, self.paths.app_dir)
+            if local_video is not None:
+                self._run_local_gif_flow(initial_path=local_video)
                 continue
             try:
                 # Guards against input yt-dlp would misread, most importantly a
@@ -310,6 +352,367 @@ class InteractiveSession:
                     f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
                     f"{paint(t('error_url_invalid_input'), Colors.RED)}"
                 )
+
+    def _launch_web_gui(self) -> None:
+        """Start the local Web GUI server until the user stops it."""
+        from .config import load_config  # noqa: PLC0415
+        from .web.server import WebAppState, serve_web_gui  # noqa: PLC0415
+
+        cfg = load_config(self.paths.config_file)
+        state = WebAppState(
+            paths=self.paths,
+            cfg=cfg,
+            user_config=self.config,
+            settings=self.settings,
+        )
+        serve_web_gui(
+            state,
+            on_ready=lambda url: self.ui.print(paint(t("web_starting", url=url), Colors.CYAN)),
+        )
+        self.ui.print(paint(t("web_stopped"), Colors.YELLOW))
+
+    def _ask_gif_options(self, *, allow_keep_source: bool = False) -> GifOptions:
+        """Prompt the user for GIF preset (or custom FPS/width) and optional trim range."""
+        choice = GifPresetChoice(
+            self.ui.pick(
+                t("gif_prompt_preset"),
+                [
+                    t("gif_preset_balanced"),
+                    t("gif_preset_small"),
+                    t("gif_preset_high"),
+                    t("gif_preset_custom"),
+                ],
+            )
+        )
+
+        custom_fps: int | None = None
+        custom_width: int | None = None
+        width_chosen = False
+        if choice == GifPresetChoice.CUSTOM:
+            default_fps = self.settings.gif.fps
+            while True:
+                raw_fps = self.ui.ask_text(t("gif_prompt_fps", default=default_fps))
+                if not raw_fps:
+                    custom_fps = default_fps
+                    break
+                try:
+                    val = int(raw_fps)
+                    if MIN_FPS <= val <= MAX_FPS:
+                        custom_fps = val
+                        break
+                except ValueError:
+                    pass
+                self.ui.print(paint(t("gif_invalid_fps"), Colors.RED))
+
+            default_w = self.settings.gif.width
+            default_w_label = str(default_w) if default_w is not None else "orig"
+            while True:
+                raw_w = self.ui.ask_text(t("gif_prompt_width", default=default_w_label))
+                if not raw_w:
+                    custom_width = default_w
+                    width_chosen = True
+                    break
+                if raw_w.lower() in {"orig", "original", "none"}:
+                    custom_width = None
+                    width_chosen = True
+                    break
+                try:
+                    wval = int(raw_w)
+                    if MIN_WIDTH <= wval <= MAX_WIDTH:
+                        custom_width = wval
+                        width_chosen = True
+                        break
+                except ValueError:
+                    pass
+                self.ui.print(paint(t("gif_invalid_width"), Colors.RED))
+
+        start: str | None = None
+        start_sec: float | None = None
+        while True:
+            raw_start = self.ui.ask_text(t("gif_prompt_start"))
+            if not raw_start:
+                break
+            try:
+                start_sec = parse_timestamp(raw_start)
+                start = raw_start
+                break
+            except ValidationError as ex:
+                self.ui.print(paint(t("gif_invalid_time", reason=ex), Colors.RED))
+
+        end: str | None = None
+        while True:
+            raw_end = self.ui.ask_text(t("gif_prompt_end"))
+            if not raw_end:
+                break
+            try:
+                end_sec = parse_timestamp(raw_end)
+                if start_sec is not None and end_sec <= start_sec:
+                    self.ui.print(paint(t("gif_invalid_range"), Colors.RED))
+                    continue
+                end = raw_end
+                break
+            except ValidationError as ex:
+                self.ui.print(paint(t("gif_invalid_time", reason=ex), Colors.RED))
+
+        keep_source = self.settings.gif.keep_source
+        if allow_keep_source:
+            keep_pick = self.ui.pick(
+                t("gif_prompt_keep_source"),
+                [t("gif_keep_source_no"), t("gif_keep_source_yes")],
+            )
+            keep_source = keep_pick == 2
+
+        if choice == GifPresetChoice.CUSTOM:
+            assert custom_fps is not None and width_chosen
+            return GifOptions(
+                fps=custom_fps,
+                width=custom_width,
+                start=start,
+                end=end,
+                dither=self.settings.gif.dither,
+                loop=self.settings.gif.loop,
+                keep_source=keep_source,
+            )
+
+        preset_map = {
+            GifPresetChoice.BALANCED: GifPreset.BALANCED,
+            GifPresetChoice.SMALL: GifPreset.SMALL,
+            GifPresetChoice.HIGH: GifPreset.HIGH,
+        }
+        return GifOptions.from_preset(
+            preset_map[choice],
+            start=start,
+            end=end,
+            loop=self.settings.gif.loop,
+            keep_source=keep_source,
+        )
+
+    def _run_local_gif_flow(self, *, initial_path: Path | None = None) -> None:
+        """Interactively convert a local video file into an animated GIF."""
+        refresh_tool_cache()
+        self.ui.print_panel(t("gif_local_title"), color=Colors.MAGENTA)
+
+        if not ffmpeg_available():
+            self.ui.print(
+                f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                f"{paint(t('gif_requires_ffmpeg'), Colors.RED)}"
+            )
+            return
+
+        source: Path | None = None
+        if initial_path is not None:
+            try:
+                source = validate_local_video(str(initial_path), self.paths.app_dir)
+            except ValidationError as ex:
+                self.ui.print(f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} {ex}")
+                return
+        else:
+            while True:
+                raw_file = self.ui.ask_text(t("gif_prompt_file"))
+                if not raw_file:
+                    return
+                try:
+                    source = validate_local_video(raw_file, self.paths.app_dir)
+                    break
+                except ValidationError as ex:
+                    self.ui.print(f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} {ex}")
+
+        info = probe_video(source)
+        if info is not None:
+            res = f"{info.width}x{info.height}" if info.width and info.height else "unknown"
+            dur = format_timestamp(info.duration) if info.duration else "unknown"
+            self.ui.print(
+                paint(
+                    t(
+                        "gif_video_info",
+                        name=source.name,
+                        resolution=res,
+                        duration=dur,
+                        size=format_size(info.size_bytes),
+                    ),
+                    Colors.CYAN,
+                )
+            )
+
+        options = self._ask_gif_options(allow_keep_source=False)
+        gifs_dir = self.config.videos_dir / "GIFs"
+        gifs_dir.mkdir(parents=True, exist_ok=True)
+        self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.paths.logs_dir / f"gif_local_{now_stamp()}.log"
+        self.log_path = log_path
+
+        self.ui.print(paint(t("gif_converting", summary=options.summary()), Colors.MAGENTA))
+        try:
+            result = convert_video_to_gif(
+                source,
+                gifs_dir,
+                options,
+                log_path=log_path,
+                sink=self.sink,
+                cancel=self.cancel,
+            )
+        except GifCancelledError:
+            self.ui.print(f"\n>>> {t('status_cancelled')}")
+            return
+        except (GifError, ValidationError, OSError) as ex:
+            self.had_failure = True
+            self.ui.print(
+                f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                f"{paint(t('gif_failed', reason=ex), Colors.RED)}"
+            )
+            return
+
+        self.ui.print(
+            paint(
+                t("gif_saved", path=result.output, size=format_size(result.size_bytes)),
+                Colors.GREEN,
+                Colors.BOLD,
+            )
+        )
+        self.ui.print(f"{t('info_log')} {log_path}")
+        notify_async(
+            self.settings.notifications,
+            NotificationEvent(
+                title="yt-dlp: GIF Ready",
+                message=f"{result.output.name} ({format_size(result.size_bytes)})",
+                status="completed",
+                mode="gif",
+            ),
+        )
+
+    def _run_url_gif_cycle(self, url: str, deno_ok: bool) -> CycleOutcome:
+        """Download a video URL and convert it to an animated GIF."""
+        if not ffmpeg_available():
+            self.had_failure = True
+            self.ui.print(
+                f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                f"{paint(t('gif_requires_ffmpeg'), Colors.RED)}"
+            )
+            return CycleOutcome.CONTINUE
+
+        options = self._ask_gif_options(allow_keep_source=True)
+        gifs_dir = self.config.videos_dir / "GIFs"
+        gifs_dir.mkdir(parents=True, exist_ok=True)
+        self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
+
+        log_path = self.paths.logs_dir / f"yt-dlp_gif_single_{now_stamp()}.log"
+        self.log_path = log_path
+
+        if not confirm_disk_space(self.ui, gifs_dir, log_path):
+            return CycleOutcome.CONTINUE
+
+        work_dir = gifs_dir / f".work_{now_stamp()}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        section = options.download_section_spec
+        download_cap = options.recommended_download_height(self.settings.video.max_height)
+
+        cmd_builder = CommandBuilder(
+            url=url,
+            output_template=str(work_dir / self.settings.output.single_video_template),
+            archive_path=work_dir / "gif_work.txt",
+            is_playlist=False,
+            use_deno=deno_ok,
+            settings=self.settings,
+            app_dir=self.paths.app_dir,
+        )
+        cmd = cmd_builder.build_gif_source(
+            section=section, max_height=download_cap, use_archive=False
+        )
+
+        self.ui.print(
+            f"{paint('### ' + t('gif_url_title'), Colors.MAGENTA, Colors.BOLD)} "
+            f"{paint(t('gif_url_desc', summary=options.summary()), Colors.CYAN)}"
+        )
+        append_log(
+            log_path,
+            f"\n[{datetime.now().isoformat(timespec='seconds')}] URL_GIF url={url} "
+            f"options={options.summary()} section={section}\n",
+        )
+
+        try:
+            rc = run_cmd_tee(cmd, log_path, sink=self.sink, cancel=self.cancel)
+            if rc == 130 or (self.cancel is not None and self.cancel.is_set()):
+                return CycleOutcome.INTERRUPTED
+            if rc == BAN_RETURN_CODE:
+                return self._stop_after_ban()
+
+            manifest = read_manifest(cmd_builder.manifest_path)
+            downloaded = [p for p in manifest.values() if p.is_file()]
+            if not downloaded:
+                downloaded = sorted(
+                    p
+                    for p in work_dir.rglob("*")
+                    if p.is_file() and p.suffix.lower() in _GIF_WORK_VIDEO_EXTS
+                )
+            if not downloaded:
+                self.had_failure = True
+                self.ui.print(
+                    f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                    f"{paint(t('gif_no_source_downloaded'), Colors.RED)}"
+                )
+                stop = self.handle_error(log_path)
+                return CycleOutcome.EXIT_FAILURE if stop else CycleOutcome.CONTINUE
+
+            source_video = downloaded[0]
+            conv_opts = options.without_trim() if section else options
+            output_path = resolve_gif_output_path(source_video, gifs_dir, trim_tag=options.trim_tag)
+            self.ui.print(paint(t("gif_converting", summary=options.summary()), Colors.MAGENTA))
+            result = convert_video_to_gif(
+                source_video,
+                gifs_dir,
+                conv_opts,
+                log_path=log_path,
+                sink=self.sink,
+                cancel=self.cancel,
+                output_path=output_path,
+            )
+
+            if options.keep_source:
+                keep_dir = self.config.videos_dir / "Downloaded Videos"
+                keep_dir.mkdir(parents=True, exist_ok=True)
+                kept = keep_dir / source_video.name
+                counter = 1
+                while kept.exists():
+                    kept = keep_dir / f"{source_video.stem}_{counter}{source_video.suffix}"
+                    counter += 1
+                shutil.move(str(source_video), str(kept))
+        except GifCancelledError:
+            return CycleOutcome.INTERRUPTED
+        except (GifError, ValidationError, OSError) as ex:
+            self.had_failure = True
+            self.ui.print(
+                f"{paint(t('label_error'), Colors.RED, Colors.BOLD)} "
+                f"{paint(t('gif_failed', reason=ex), Colors.RED)}"
+            )
+            stop = self.ui.prompt_exit_on_failure()
+            return CycleOutcome.EXIT_FAILURE if stop else CycleOutcome.CONTINUE
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+        self.ui.print(
+            paint(
+                t("gif_saved", path=result.output, size=format_size(result.size_bytes)),
+                Colors.GREEN,
+                Colors.BOLD,
+            )
+        )
+        self.ui.print(f"{t('info_log')} {log_path}")
+        notify_async(
+            self.settings.notifications,
+            NotificationEvent(
+                title="yt-dlp: GIF Ready",
+                message=f"{result.output.name} ({format_size(result.size_bytes)})",
+                status="completed",
+                mode="gif",
+            ),
+        )
+        self.ui.print(f"{t('info_config')} {self.paths.config_file}")
+
+        next_action = self.ui.pick(
+            t("prompt_next"),
+            [t("action_download"), t("action_exit")],
+        )
+        return CycleOutcome.CONTINUE if next_action == 1 else CycleOutcome.EXIT_SUCCESS
 
     def _process_one_cycle(self) -> CycleOutcome:
         """Process one download cycle and preserve its exit semantics."""
@@ -327,7 +730,12 @@ class InteractiveSession:
         # 2) Mode selection
         mode_choice = self.ui.pick(
             t("prompt_mode"),
-            [t("mode_video"), t("mode_audio", format=self._audio_label()), t("mode_archive")],
+            [
+                t("mode_video"),
+                t("mode_audio", format=self._audio_label()),
+                t("mode_archive"),
+                t("mode_gif"),
+            ],
         )
         mode = _MODE_BY_CHOICE[ModeChoice(mode_choice)]
         archive_mode = mode == DownloadMode.ARCHIVE
@@ -392,6 +800,9 @@ class InteractiveSession:
                 f"{paint('- ' + t('warn_impersonation_detail'), Colors.WHITE)}\n"
                 f"{paint('- ' + t('warn_impersonation_fix'), Colors.CYAN)}\n"
             )
+
+        if mode == DownloadMode.GIF:
+            return self._run_url_gif_cycle(url, deno_ok)
 
         # 4) Playlist vs single video
         youtube = is_youtube_host(url)
@@ -598,6 +1009,23 @@ class InteractiveSession:
         )
 
         status = outcome.status
+        if status in (RunStatus.SUCCESS, RunStatus.PARTIAL, RunStatus.FAILED, RunStatus.BANNED):
+            status_key = {
+                RunStatus.SUCCESS: "completed",
+                RunStatus.PARTIAL: "partial",
+                RunStatus.FAILED: "failed",
+                RunStatus.BANNED: "banned",
+            }[status]
+            lines = [text for _kind, text in describe(outcome)]
+            notify_async(
+                self.settings.notifications,
+                NotificationEvent(
+                    title=f"yt-dlp: {str(mode).upper()} {status_key.title()}",
+                    message=f"{url}\n" + "\n".join(lines[:2]),
+                    status=status_key,
+                    mode=str(mode),
+                ),
+            )
         if status is RunStatus.CANCELLED:
             return CycleOutcome.INTERRUPTED
         if status is RunStatus.BANNED:

@@ -27,12 +27,14 @@ _MODE_SUFFIX = {
     DownloadMode.VIDEO: "mp4",
     DownloadMode.AUDIO: "mp3",
     DownloadMode.ARCHIVE: "archive",
+    DownloadMode.GIF: "gif",
 }
 
 _SINGLE_NAMES = {
     DownloadMode.VIDEO: "single_videos_mp4.txt",
     DownloadMode.AUDIO: "single_audios_mp3.txt",
     DownloadMode.ARCHIVE: "single_videos_archive.txt",
+    DownloadMode.GIF: "single_videos_gif.txt",
 }
 
 
@@ -117,6 +119,11 @@ def plan_targets(
     if mode == DownloadMode.ARCHIVE:
         base_dir = config.videos_dir / "yt-dlp"
         template = templates.archive_template
+    elif mode == DownloadMode.GIF:
+        base_dir = config.videos_dir / "GIFs"
+        template = (
+            templates.playlist_video_template if is_playlist else templates.single_video_template
+        )
     elif mode == DownloadMode.VIDEO:
         if is_playlist:
             base_dir, template = config.videos_dir / "yt-dlp", templates.playlist_video_template

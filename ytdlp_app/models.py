@@ -15,11 +15,12 @@ if TYPE_CHECKING:
 
 
 class DownloadMode(StrEnum):
-    """Download mode (video, audio, or a full channel/video archive)."""
+    """Download mode (video, audio, archive, or animated GIF)."""
 
     VIDEO = "mp4"
     AUDIO = "mp3"
     ARCHIVE = "archive"
+    GIF = "gif"
 
 
 class ModeChoice(IntEnum):
@@ -28,6 +29,16 @@ class ModeChoice(IntEnum):
     VIDEO = 1
     AUDIO = 2
     ARCHIVE = 3
+    GIF = 4
+
+
+class GifPresetChoice(IntEnum):
+    """User selection for GIF quality preset."""
+
+    BALANCED = 1
+    SMALL = 2
+    HIGH = 3
+    CUSTOM = 4
 
 
 class PlaylistChoice(IntEnum):

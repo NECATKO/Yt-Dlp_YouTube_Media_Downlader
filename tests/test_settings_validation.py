@@ -33,7 +33,9 @@ def every_argument_is_text(settings: AppSettings) -> bool:
 
 
 class TestSections:
-    @pytest.mark.parametrize("section", ["download", "audio", "video", "output", "archive"])
+    @pytest.mark.parametrize(
+        "section", ["download", "audio", "video", "output", "archive", "gif", "notifications"]
+    )
     @pytest.mark.parametrize("bad", [None, [], "bad", False, 7])
     def test_a_section_of_the_wrong_type_is_reported_and_defaulted(
         self, section: str, bad: object
