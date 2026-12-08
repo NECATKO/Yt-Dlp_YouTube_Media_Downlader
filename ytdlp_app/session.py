@@ -365,25 +365,35 @@ class InteractiveSession:
             user_config=self.config,
             settings=self.settings,
         )
-        serve_web_gui(
-            state,
-            on_ready=lambda url: self.ui.print(paint(t("web_starting", url=url), Colors.CYAN)),
-        )
+        try:
+            serve_web_gui(
+                state,
+                on_ready=lambda url: self.ui.print(paint(t("web_starting", url=url), Colors.CYAN)),
+            )
+        finally:
+            # The settings page saves config.json and replaces these objects;
+            # the next download from this prompt must use what was saved.
+            self.config = state.user_config
+            self.settings = state.settings
+            register_proxy(self.settings.download.proxy)
         self.ui.print(paint(t("web_stopped"), Colors.YELLOW))
 
     def _ask_gif_options(self, *, allow_keep_source: bool = False) -> GifOptions:
         """Prompt the user for GIF preset (or custom FPS/width) and optional trim range."""
-        choice = GifPresetChoice(
-            self.ui.pick(
-                t("gif_prompt_preset"),
-                [
-                    t("gif_preset_balanced"),
-                    t("gif_preset_small"),
-                    t("gif_preset_high"),
-                    t("gif_preset_custom"),
-                ],
-            )
-        )
+        # The preset saved in settings.gif.preset comes first, so "1" picks it.
+        labels = {
+            GifPresetChoice.BALANCED: t("gif_preset_balanced"),
+            GifPresetChoice.SMALL: t("gif_preset_small"),
+            GifPresetChoice.HIGH: t("gif_preset_high"),
+            GifPresetChoice.CUSTOM: t("gif_preset_custom"),
+        }
+        saved = {
+            "balanced": GifPresetChoice.BALANCED,
+            "small": GifPresetChoice.SMALL,
+            "high": GifPresetChoice.HIGH,
+        }.get(self.settings.gif.preset, GifPresetChoice.BALANCED)
+        order = [saved, *(c for c in GifPresetChoice if c is not saved)]
+        choice = order[self.ui.pick(t("gif_prompt_preset"), [labels[c] for c in order]) - 1]
 
         custom_fps: int | None = None
         custom_width: int | None = None

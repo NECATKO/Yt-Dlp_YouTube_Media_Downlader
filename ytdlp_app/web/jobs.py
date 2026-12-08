@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import threading
+import time
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field
@@ -59,8 +60,13 @@ from ..validators import validate_url
 from ..yt_dlp import CommandBuilder
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ..models import AppPaths, UserConfig
     from ..settings import AppSettings, NotificationSettings
+
+#: Share of a GIF job's progress window given to the palette pass (the encode is slower).
+_PALETTE_SHARE = 0.25
 
 #: Maximum number of log lines retained in memory per job.
 _MAX_JOB_LOGS = 500
@@ -156,6 +162,8 @@ class WebJobSink:
         self.progress_offset = progress_offset
         self.progress_span = progress_span
         self.expected_duration = expected_duration
+        # The window set by the job; the two ffmpeg GIF passes each take a slice of it.
+        self._window = (progress_offset, progress_span)
 
     def set_window(
         self,
@@ -168,18 +176,25 @@ class WebJobSink:
         """Adjust how raw command progress maps onto overall job progress."""
         self.progress_offset = offset
         self.progress_span = span
+        self._window = (offset, span)
         if expected_duration is not None:
             self.expected_duration = expected_duration
         if stage is not None:
             self._manager._update_job(self._job_id, stage=stage, progress=offset)
 
     def _parse_progress(self, plain: str) -> float | None:
+        # Both passes report ffmpeg's time=, over the same clip: without a slice each,
+        # the palette pass would fill the whole bar and the encode could not move it.
+        base, span = self._window
         if "[gif] Pass 1/2" in plain:
+            self.progress_offset, self.progress_span = base, span * _PALETTE_SHARE
             self._manager._update_job(self._job_id, stage="Pass 1/2: Generating color palette...")
             return None
         if "[gif] Pass 2/2" in plain:
+            self.progress_offset = base + span * _PALETTE_SHARE
+            self.progress_span = span * (1.0 - _PALETTE_SHARE)
             self._manager._update_job(self._job_id, stage="Pass 2/2: Encoding animated GIF...")
-            return None
+            return self.progress_offset
 
         match_pct = _YTDLP_PCT_RE.search(plain)
         if match_pct:
@@ -231,6 +246,62 @@ class JobManager:
         self._jobs: dict[str, JobRecord] = {}
         self._order: list[str] = []
         self._subscribers: dict[str, list[queue.Queue[dict[str, Any] | None]]] = {}
+        self._threads: dict[str, threading.Thread] = {}
+
+    def _spawn(
+        self,
+        job_id: str,
+        body: Callable[[], None],
+        notifications: NotificationSettings | None,
+    ) -> None:
+        """Run ``body`` in a worker thread that always ends the job.
+
+        Whatever ``body`` raises (a folder that cannot be created, a listing that
+        fails in an unforeseen way), the job is marked failed instead of staying
+        "running" forever with nobody left to finish it.
+        """
+
+        def run() -> None:
+            try:
+                body()
+            except Exception as ex:  # the job must end, whatever went wrong
+                self._fail_unfinished(job_id, ex, notifications)
+
+        thread = threading.Thread(target=run, name=f"job-{job_id}", daemon=True)
+        with self._lock:
+            self._threads[job_id] = thread
+        thread.start()
+
+    def _fail_unfinished(
+        self, job_id: str, ex: Exception, notifications: NotificationSettings | None
+    ) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            unfinished = job is not None and job.status in ("queued", "running")
+        if not unfinished:
+            return
+        detail = f"{type(ex).__name__}: {ex}"
+        self._append_log(job_id, f"Unexpected error: {detail}")
+        self._finish_job(
+            job_id,
+            status="failed",
+            stage="Failed",
+            error=f"Unexpected error: {detail}",
+            notifications=notifications,
+        )
+
+    def wait_for_jobs(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for every worker thread; True if all ended."""
+        deadline = time.monotonic() + timeout
+        with self._lock:
+            threads = list(self._threads.values())
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        with self._lock:
+            for jid, thread in list(self._threads.items()):
+                if not thread.is_alive():
+                    del self._threads[jid]
+            return not self._threads
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -285,6 +356,22 @@ class JobManager:
         for q in list(subs):
             with contextlib.suppress(queue.Full):
                 q.put_nowait(event)
+
+    def _broadcast_terminal_locked(self, job_id: str, event: dict[str, Any]) -> None:
+        """Deliver the final event and the end-of-stream marker to every subscriber.
+
+        A slow client's queue may be full of log lines; those are dropped (oldest
+        first) to make room, because a client that misses the end waits forever.
+        """
+        for q in list(self._subscribers.get(job_id, [])):
+            for item in (event, None):
+                while True:
+                    try:
+                        q.put_nowait(item)
+                        break
+                    except queue.Full:
+                        with contextlib.suppress(queue.Empty):
+                            q.get_nowait()
 
     def _append_log(self, job_id: str, line: str, *, progress: float | None = None) -> None:
         with self._lock:
@@ -379,8 +466,7 @@ class JobManager:
             if output_files is not None:
                 job.output_files = output_files
             payload = {"type": "done", "job": job.to_dict(include_logs=False)}
-            self._broadcast_locked(job_id, payload)
-            self._broadcast_locked(job_id, None)
+            self._broadcast_terminal_locked(job_id, payload)
             self._subscribers.pop(job_id, None)
 
             if notifications is not None and status in ("completed", "partial", "failed", "banned"):
@@ -514,7 +600,7 @@ class JobManager:
                 notifications=notifications,
             )
 
-        threading.Thread(target=worker, name=f"job-{job.id}", daemon=True).start()
+        self._spawn(job.id, worker, notifications)
         return job
 
     def start_download(
@@ -598,7 +684,7 @@ class JobManager:
                     remux_container=remux_container,
                 )
 
-        threading.Thread(target=worker, name=f"job-{job.id}", daemon=True).start()
+        self._spawn(job.id, worker, settings.notifications)
         return job
 
     def _run_url_gif_job(

@@ -259,7 +259,13 @@ def run(argv: Sequence[str] | None = None) -> int:
         if args and args[0] == "shortcut":
             from .shortcut import create_desktop_shortcut  # noqa: PLC0415
 
-            shortcut_path = create_desktop_shortcut(portable_dir or Path.cwd())
+            # The launchers sit beside the package, not in the current folder.
+            launcher_dir = portable_dir or Path(__file__).resolve().parent.parent
+            try:
+                shortcut_path = create_desktop_shortcut(launcher_dir)
+            except FileNotFoundError as ex:
+                ui.print(paint(str(ex), Colors.RED))
+                return 1
             ui.print(paint(f"Desktop shortcut created: {shortcut_path}", Colors.GREEN, Colors.BOLD))
             return 0
 

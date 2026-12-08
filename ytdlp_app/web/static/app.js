@@ -8,6 +8,7 @@
     status: null,
     downloadMode: "mp4",
     presets: { url: "balanced", local: "balanced" },
+    presetsTouched: { url: false, local: false },
     localSource: null, // { type: "upload" | "path", uploadId?, path?, filename, info }
     activeJobId: null,
     activeEventSource: null,
@@ -163,6 +164,7 @@
     $("#set-audio-format").value = data.settings.audio.audio_format;
     $("#set-audio-quality").value = data.settings.audio.audio_quality;
     $("#set-gif-preset").value = data.settings.gif.preset;
+    applySavedGifPreset(data.settings.gif.preset);
     $("#set-gif-fps").value = data.settings.gif.fps;
     $("#set-gif-width").value = data.settings.gif.width ?? "";
     $("#set-rate-limit").value = data.settings.download.rate_limit || "";
@@ -263,6 +265,19 @@
     });
   }
 
+  // The saved default preset starts both forms, until the user picks another card.
+  function applySavedGifPreset(saved) {
+    $$(".preset-grid").forEach((grid) => {
+      const scope = grid.dataset.scope;
+      if (state.presetsTouched[scope]) return;
+      const card = grid.querySelector(`.preset-card[data-preset="${saved}"]`);
+      if (!card) return;
+      state.presets[scope] = saved;
+      grid.querySelectorAll(".preset-card").forEach((c) => c.classList.toggle("active", c === card));
+      $(`#${scope}-gif-custom`).hidden = true;
+    });
+  }
+
   function initPresetGrids() {
     $$(".preset-grid").forEach((grid) => {
       const scope = grid.dataset.scope;
@@ -270,6 +285,7 @@
         card.addEventListener("click", () => {
           const preset = card.dataset.preset;
           state.presets[scope] = preset;
+          state.presetsTouched[scope] = true;
           grid.querySelectorAll(".preset-card").forEach((c) => c.classList.toggle("active", c === card));
           $(`#${scope}-gif-custom`).hidden = preset !== "custom";
         });

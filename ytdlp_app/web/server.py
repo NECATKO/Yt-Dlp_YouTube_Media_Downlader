@@ -85,6 +85,9 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
 _AUTH_COOKIE_NAME = "ytdlp_auth"
 _PIN_MAX_FAILURES = 10
+#: How long stopping the server waits for cancelled jobs (exec's interrupt and
+#: terminate graces are 5 s each, plus the kill wait).
+_JOB_STOP_TIMEOUT = 15.0
 _PIN_WINDOW_SECONDS = 300.0
 _IGNORED_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "cni", "flannel", "kube")
 _IP_ADDR_RE = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/\d+")
@@ -406,8 +409,13 @@ class WebAppState:
         return self.paths.app_dir / "cache" / "web_uploads"
 
     def cleanup(self) -> None:
-        """Stop active jobs and remove temporary uploaded videos."""
+        """Stop active jobs, wait for them to end, then remove temporary uploads.
+
+        The worker threads are daemons: returning at once would end the process
+        while they still stop their yt-dlp/ffmpeg and delete their work folders.
+        """
         self.jobs.cancel_all()
+        self.jobs.wait_for_jobs(_JOB_STOP_TIMEOUT)
         with self.lock:
             self.uploads.clear()
             self.previews.clear()
@@ -1076,7 +1084,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError) as ex:
                     raise ValidationError("Width must be 64-1920 or blank for original") from ex
             dither = str(data.get("dither") or "sierra2_4a").strip()
-            max_colors = int(data.get("max_colors", 256))
+            try:
+                max_colors = int(data.get("max_colors", 256))
+            except (TypeError, ValueError) as ex:
+                raise ValidationError("Max colors must be a whole number (2-256)") from ex
             return GifOptions(
                 fps=fps,
                 width=width,

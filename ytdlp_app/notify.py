@@ -6,6 +6,7 @@ rate limit) never interrupts or fails a download or GIF conversion.
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -103,7 +104,10 @@ def send_ntfy(
             return False, f"ntfy returned HTTP {status}"
     except urllib.error.HTTPError as ex:
         return False, f"ntfy HTTP {ex.code}: {ex.reason}"
-    except OSError as ex:
+    except (OSError, ValueError, http.client.HTTPException) as ex:
+        # HTTPException: InvalidURL (a bad port, a space in the topic URL) and other
+        # protocol errors; ValueError: a UnicodeError for a non-ASCII character in
+        # the URL or the token header.
         return False, f"ntfy error: {redact_secrets(str(ex))}"
 
 
@@ -141,7 +145,7 @@ def send_telegram(
             return False, f"Telegram returned HTTP {status}"
     except urllib.error.HTTPError as ex:
         return False, f"Telegram HTTP {ex.code}: {ex.reason}"
-    except OSError as ex:
+    except (OSError, ValueError, http.client.HTTPException) as ex:
         return False, f"Telegram error: {redact_secrets(str(ex))}"
 
 

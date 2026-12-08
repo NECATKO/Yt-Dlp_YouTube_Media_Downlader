@@ -5,7 +5,11 @@
 - [x] Web arayüzü (`downloader.py gui`), GIF modu, ntfy/Telegram bildirimleri, masaüstü kısayolu — testli (`test_web_gui`, `test_phone_access`, `test_gif`)
 - [x] Telefondan erişim artık isteğe bağlı: başlatıcılar `--lan` geçmiyor, sunucu varsayılan olarak yalnız `127.0.0.1`'de
 - [x] ruff (0.17), `ruff format`, mypy (CI'daki gibi `--ignore-missing-imports`) temiz; 1139 test geçiyor (yt-dlp kurulu venv'de)
-- [ ] **Yön kararı:** 15 Kasım'da uygulama "çekirdeğe" indirildi, 24 Kasım'da üstüne web arayüzü + GIF + bildirim eklendi. Kalıcı mı? Kalıcıysa README'nin "konsol uygulaması" tanımı ve sürüm numarası (0.5.0?) buna göre
+- [x] Yeni kodun incelemesi (web, GIF, bildirim, kısayol, oturum): 10 bulgu, hepsi düzeltildi; regresyon testleri `tests/test_web_robustness.py`. Takılı kalan iş, yavaş istemcinin işin sonunu kaçırması, aynı adlı iki GIF'in birbirini ezmesi, sunucu kapanınca yetim kalan ffmpeg/yt-dlp, `w` ile açılan arayüzde kaydedilen ayarların terminale dönmemesi, ntfy/Telegram'da çökme, yanlış klasöre kısayol, GIF ilerleme çubuğu, `max_colors` çökmesi, kaydedilen GIF hazır ayarının yok sayılması
+- [x] Yön kararı (8 Aralık): web arayüzü, GIF ve bildirimler kalıcı
+- [ ] Çekirdeğin (indirme, arşiv, kurulum) yeniden incelenmesi — Ekim raporları (`degerlendirme-raporlari/`) diskte yok, D04–D09/D12–D14/D17 ve B07/B08 ayrıntıları kayıp
+- [ ] Sürüm 0.5.0 (README tanımı, sürüm numarası, tag/release)
+- [ ] ~~**Yön kararı:** 15 Kasım'da uygulama "çekirdeğe" indirildi, 24 Kasım'da üstüne web arayüzü + GIF + bildirim eklendi. Kalıcı mı? Kalıcıysa README'nin "konsol uygulaması" tanımı ve sürüm numarası (0.5.0?) buna göre~~ (yukarıda karar verildi)
 - [ ] Web arayüzü gerçek tarayıcıda ve telefonda (Wi-Fi, Tailscale, WSL portproxy) elle denenmedi; Windows'ta `Run_GUI.bat` ve kısayol çalıştırılmadı
 - [ ] ntfy/Telegram gerçek bir hesapla denenmedi
 - [ ] `mypy ytdlp_app` (`--ignore-missing-imports` olmadan) eklenti modüllerinde yt-dlp stub'ı bulamıyor; CI bayrakla çalıştığı için sorun değil, ama yerelde aynı bayrak gerekiyor

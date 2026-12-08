@@ -175,6 +175,12 @@ def create_desktop_shortcut(app_dir: Path, *, name: str = SHORTCUT_NAME) -> Path
     ``wsl.exe``), and Linux desktops (creates a ``.desktop`` launcher).
     """
     resolved = app_dir.resolve()
+    launchers = ("Run_GUI.bat", "Run.bat") if sys.platform == "win32" else ("run-gui.sh", "run.sh")
+    if not any((resolved / launcher).is_file() for launcher in launchers):
+        raise FileNotFoundError(
+            f"No launcher ({' or '.join(launchers)}) in {resolved}; a shortcut needs the "
+            "portable app folder. Run 'downloader.py shortcut' from that folder."
+        )
 
     if sys.platform == "win32":
         launcher = resolved / "Run_GUI.bat"

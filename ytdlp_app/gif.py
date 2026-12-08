@@ -325,13 +325,15 @@ class GifOptions:
         start: str | None = None,
         end: str | None = None,
     ) -> GifOptions:
-        """Create GifOptions from saved GifSettings."""
-        return cls(
-            fps=settings.fps,
-            width=settings.width,
-            start=start.strip() if start and start.strip() else None,
-            end=end.strip() if end and end.strip() else None,
-            dither=settings.dither,
+        """Create GifOptions from saved GifSettings: the saved preset, loop and keep-source.
+
+        ``fps``, ``width`` and ``dither`` in the settings are the defaults of a *custom*
+        GIF, offered when the user picks one; the default GIF is the saved preset.
+        """
+        return cls.from_preset(
+            settings.preset,
+            start=start,
+            end=end,
             loop=settings.loop,
             keep_source=settings.keep_source,
         )
@@ -604,6 +606,27 @@ def resolve_gif_output_path(
     return candidate
 
 
+def _claim_output_path(preferred: Path) -> Path:
+    """Reserve ``preferred`` (or the first free ``<stem>_<n>.gif``) atomically.
+
+    The name was picked before the conversion started; another job may have taken
+    it since. ``O_EXCL`` creates the file only if nobody else has, so the caller can
+    then move its finished GIF over that empty placeholder without replacing a GIF
+    of another job.
+    """
+    candidate = preferred
+    counter = 1
+    while True:
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            candidate = preferred.with_name(f"{preferred.stem}_{counter}{preferred.suffix}")
+            counter += 1
+            continue
+        os.close(fd)
+        return candidate
+
+
 def build_palette_cmd(source: Path, palette: Path, options: GifOptions) -> list[str]:
     """Build FFmpeg pass-1 command that generates an optimized color palette PNG."""
     vf = f"{options.video_filter()},palettegen=max_colors={options.max_colors}:stats_mode=diff"
@@ -686,7 +709,13 @@ def convert_video_to_gif(
         else resolve_gif_output_path(source, output_dir, trim_tag=options.trim_tag)
     )
     target.parent.mkdir(parents=True, exist_ok=True)
-    work = target.with_name(f".{target.stem}.tmp.gif")
+    # A work file of its own: two conversions aiming at the same name (the Web GUI
+    # runs jobs side by side) must not write into, or delete, each other's file.
+    fd, work_name = tempfile.mkstemp(
+        prefix=f".{target.stem}.", suffix=".tmp.gif", dir=target.parent
+    )
+    os.close(fd)
+    work = Path(work_name)
 
     def _run(cmd: list[str]) -> int:
         if runner is not None:
@@ -715,7 +744,12 @@ def convert_video_to_gif(
             if rc2 != 0 or not work.is_file() or work.stat().st_size == 0:
                 raise GifError(f"FFmpeg GIF encoding failed (exit code {rc2})")
 
-            work.replace(target)
+            target = _claim_output_path(target)
+            try:
+                work.replace(target)
+            except OSError:
+                target.unlink(missing_ok=True)  # our empty placeholder, not a GIF
+                raise
         finally:
             work.unlink(missing_ok=True)
 
