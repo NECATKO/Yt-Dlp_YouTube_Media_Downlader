@@ -920,10 +920,21 @@ class InteractiveSession:
             if guarded.status is ListingStatus.BAN:
                 # YouTube is already blocking us; the guard has logged it.
                 return self._stop_after_ban()
-            if guarded.status is ListingStatus.FAILED and not archive_mode:
+            if guarded.status is ListingStatus.FAILED:
                 self.had_failure = True
                 self.ui.print(f"{t('playlist_fetch_failed')}\n{redact_secrets(guarded.error)}\n")
-                if self.ui.prompt_exit_on_failure():
+                if archive_mode:
+                    channel_id_known = is_channel_url(url) and channel_id_from_url(url) is not None
+                    if not channel_id_known:
+                        # A channel archive must be keyed by its real channel id, and
+                        # a playlist/archive listing is what the run is judged against.
+                        # Never fall back to a handle-keyed archive or continue blind.
+                        return (
+                            CycleOutcome.EXIT_FAILURE
+                            if self.ui.prompt_exit_on_failure()
+                            else CycleOutcome.CONTINUE
+                        )
+                elif self.ui.prompt_exit_on_failure():
                     return CycleOutcome.EXIT_FAILURE
             listing = guarded.value
 

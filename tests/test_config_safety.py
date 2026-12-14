@@ -221,6 +221,18 @@ class TestSchemaMigration:
         assert cfg["config_version"] == CONFIG_VERSION + 5
         assert cfg["settings"]["output"] == dict(LEGACY_TEMPLATES)
 
+    def test_saving_settings_keeps_a_newer_config_version(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.json"
+        newer = CONFIG_VERSION + 5
+        path.write_text(json.dumps({"config_version": newer}), encoding="utf-8")
+        cfg = load_config(path)
+        migrate_config(cfg)
+
+        save_settings(path, cfg, load_settings(cfg))
+
+        assert cfg["config_version"] == newer
+        assert json.loads(path.read_text(encoding="utf-8"))["config_version"] == newer
+
     @pytest.mark.parametrize("bad", ["2", None, 1.5, True, [], -3])
     def test_a_junk_version_is_treated_as_the_first(self, bad: Any) -> None:
         cfg = {"config_version": bad}

@@ -14,6 +14,7 @@ echoed on its own.
 from __future__ import annotations
 
 import re
+import threading
 from urllib.parse import unquote
 
 _MASK = "***"
@@ -23,8 +24,11 @@ _URL_CREDENTIALS = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<creds>
 # user:password@host[:port] with no scheme, as a whole argument.
 _BARE_CREDENTIALS = re.compile(r"^(?P<creds>[^\s/@]+:[^\s/@]+)@(?P<host>[^\s/@]+)$")
 
-#: Credentials of the configured proxy, as they may appear in text.
+#: Credentials of the configured proxy, as they may appear in text. The Web GUI
+#: updates the proxy from request threads while download workers redact output, so
+#: every access goes through the lock.
 _registered: set[str] = set()
+_registered_lock = threading.Lock()
 
 
 def _mask_creds(creds: str) -> str:
@@ -67,12 +71,15 @@ def _secrets_of(proxy: str) -> set[str]:
 def register_proxy(proxy: str | None) -> None:
     """Remember the configured proxy's credentials so they are hidden in any text."""
     if proxy:
-        _registered.update(_secrets_of(proxy))
+        secrets = _secrets_of(proxy)
+        with _registered_lock:
+            _registered.update(secrets)
 
 
 def clear_registered() -> None:
     """Forget every registered credential (the proxy setting changed)."""
-    _registered.clear()
+    with _registered_lock:
+        _registered.clear()
 
 
 def redact_secrets(text: str) -> str:
@@ -80,7 +87,9 @@ def redact_secrets(text: str) -> str:
     if not text:
         return text
     out = _URL_CREDENTIALS.sub(lambda m: f"{m['scheme']}{_mask_creds(m['creds'])}@", text)
-    for secret in sorted(_registered, key=len, reverse=True):
+    with _registered_lock:
+        secrets = sorted(_registered, key=len, reverse=True)
+    for secret in secrets:
         out = out.replace(secret, _MASK)
     return out
 

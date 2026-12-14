@@ -122,6 +122,18 @@ class TestReadArchiveIds:
         result = read_archive_ids(archive_path)
         assert result == {"vid1", "vid2", "vid3"}
 
+    def test_ignores_comment_lines(self, tmp_path: Path) -> None:
+        """Comments kept by the archive repair tools are not video ids."""
+        archive_path = tmp_path / "archive.txt"
+        archive_path.write_text(
+            "# note about vid_comment\nyoutube vid1\n#another_comment\nyoutube vid2\n",
+            encoding="utf-8",
+        )
+
+        result = read_archive_ids(archive_path)
+
+        assert result == {"vid1", "vid2"}
+
     def test_handles_different_formats(self, tmp_path: Path) -> None:
         """Test handling various archive line formats."""
         archive_path = tmp_path / "archive.txt"

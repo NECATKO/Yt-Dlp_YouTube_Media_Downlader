@@ -135,6 +135,26 @@ class TestSecurityAndAssets:
         del_code, _, _ = _request(base_url, "/api/gifs/anything.gif", method="DELETE")
         assert del_code == 403
 
+    def test_an_upload_that_ends_early_is_rejected(self, web_server) -> None:
+        import http.client  # noqa: PLC0415
+
+        base_url, state = web_server
+        parsed = urllib.parse.urlsplit(base_url)
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        try:
+            conn.putrequest("POST", "/api/upload")
+            conn.putheader("X-Session-Token", state.session_token)
+            conn.putheader("X-Filename", "clip.mp4")
+            conn.putheader("Content-Length", "100")
+            conn.endheaders()
+            conn.send(b"x" * 10)
+            conn.sock.shutdown(1)  # close the write half: the server sees EOF early
+            resp = conn.getresponse()
+            assert resp.status == 400
+            assert "incomplete" in resp.read().decode("utf-8").lower()
+        finally:
+            conn.close()
+
     def test_path_traversal_on_static_and_gifs_is_rejected(self, web_server) -> None:
         base_url, state = web_server
 

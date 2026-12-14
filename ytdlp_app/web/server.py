@@ -10,6 +10,7 @@ progress and logs.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import mimetypes
@@ -60,6 +61,7 @@ from ..system import (
     yt_dlp_available,
     ytdlp_version,
 )
+from ..validators import validate_url
 from .jobs import JobManager
 from .qr import make_qr_svg
 
@@ -81,6 +83,11 @@ _STREAM_CHUNK = 64 * 1024
 #: Maximum local video upload size (4 GiB).
 _MAX_UPLOAD_BYTES = 4 * 1024**3
 
+#: Uploads and preview handles kept in memory: older ones are evicted so a
+#: long-running server cannot accumulate temporary files and handles forever.
+_MAX_UPLOADS = 16
+_MAX_PREVIEWS = 64
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
 _AUTH_COOKIE_NAME = "ytdlp_auth"
@@ -89,6 +96,7 @@ _PIN_MAX_FAILURES = 10
 #: terminate graces are 5 s each, plus the kill wait).
 _JOB_STOP_TIMEOUT = 15.0
 _PIN_WINDOW_SECONDS = 300.0
+_TOOL_REFRESH_SECONDS = 15.0
 _IGNORED_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "cni", "flannel", "kube")
 _IP_ADDR_RE = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/\d+")
 
@@ -139,10 +147,10 @@ _PIN_PAGE_HTML = """<!doctype html>
     </form>
   </div>
   <script>
-    document.getElementById("f").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const pin = document.getElementById("pin").value.trim();
-      const err = document.getElementById("err");
+    const form = document.getElementById("f");
+    const pinInput = document.getElementById("pin");
+    const err = document.getElementById("err");
+    async function unlock(pin) {
       err.textContent = "";
       try {
         const res = await fetch("/api/auth/pin", {
@@ -154,7 +162,19 @@ _PIN_PAGE_HTML = """<!doctype html>
         if (res.ok) { location.replace("/"); }
         else { err.textContent = data.error || "Invalid PIN"; }
       } catch { err.textContent = "Connection error"; }
+    }
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      unlock(pinInput.value.trim());
     });
+    // QR quick links carry the PIN in the fragment, which is never sent to the
+    // server in a request line or log; clear it before submitting it by POST.
+    const initialPin = new URLSearchParams(location.hash.slice(1)).get("pin");
+    if (initialPin) {
+      pinInput.value = initialPin;
+      history.replaceState(null, "", location.pathname + location.search);
+      unlock(initialPin);
+    }
   </script>
 </body>
 </html>
@@ -196,6 +216,42 @@ def _is_allowed_host(host_header: str, *, allow_lan: bool) -> bool:
     if isinstance(addr, ipaddress.IPv4Address) and addr in _TAILSCALE_NET:
         return True
     return addr.is_loopback or addr.is_private or addr.is_link_local
+
+
+def _blocked_remote_target(url: str) -> bool:
+    """Whether a URL points at loopback, a private LAN or another local-range address.
+
+    Remote (non-loopback) Web GUI clients may download from the public internet, but
+    must not use yt-dlp's generic extractor to reach services on this machine or its
+    local network. A host that cannot be resolved is left for yt-dlp to reject.
+    """
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if not host:
+        return True
+    if host in _LOOPBACK_HOSTS or host.endswith(".localhost"):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        addr_text = str(info[4][0]).split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(addr_text)
+        except ValueError:
+            continue
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if (
+            addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_multicast
+            or addr.is_unspecified
+        ):
+            return True
+    return False
 
 
 def _discover_linux_ipv4() -> list[tuple[str, str]]:
@@ -277,7 +333,8 @@ def discover_phone_endpoints(port: int, pin: str) -> tuple[list[dict[str, Any]],
             return
         seen_ips.add(ip)
         base = f"http://{ip}:{port}/"
-        quick = f"http://{ip}:{port}/?pin={pin}"
+        # Fragment, not query: the PIN never reaches server logs or the HTTP request line.
+        quick = f"http://{ip}:{port}/#pin={pin}"
         endpoints.append(
             {
                 "kind": kind,
@@ -355,6 +412,7 @@ class WebAppState:
     uploads: dict[str, tuple[Path, str]] = field(default_factory=dict)
     previews: dict[str, Path] = field(default_factory=dict)
     failed_pins: dict[str, list[float]] = field(default_factory=dict)
+    tools_refreshed_at: float = 0.0
     shutdown_requested: threading.Event = field(default_factory=threading.Event)
 
     def rotate_pin(self) -> str:
@@ -366,24 +424,46 @@ class WebAppState:
             self.failed_pins.clear()
         return new_pin
 
+    def _prune_failed_pins_locked(self, now: float) -> None:
+        """Drop expired attempts and IPs, so the map cannot grow without bound."""
+        stale = [
+            ip
+            for ip, attempts in self.failed_pins.items()
+            if not attempts or now - attempts[-1] >= _PIN_WINDOW_SECONDS
+        ]
+        for ip in stale:
+            del self.failed_pins[ip]
+
     def check_pin_rate_limit(self, client_ip: str) -> bool:
         """Return True if ``client_ip`` is allowed to try a PIN, False if rate-limited."""
         now = time.monotonic()
         with self.lock:
+            self._prune_failed_pins_locked(now)
             recent = [
                 t for t in self.failed_pins.get(client_ip, []) if now - t < _PIN_WINDOW_SECONDS
             ]
-            self.failed_pins[client_ip] = recent
+            if recent:
+                self.failed_pins[client_ip] = recent
+            else:
+                self.failed_pins.pop(client_ip, None)
             return len(recent) < _PIN_MAX_FAILURES
 
     def record_pin_failure(self, client_ip: str) -> None:
         now = time.monotonic()
         with self.lock:
+            self._prune_failed_pins_locked(now)
             recent = [
                 t for t in self.failed_pins.get(client_ip, []) if now - t < _PIN_WINDOW_SECONDS
             ]
             recent.append(now)
             self.failed_pins[client_ip] = recent
+
+    def record_pin_success(self, client_ip: str) -> None:
+        """Clear this client's failures once it proves it knows the PIN."""
+        now = time.monotonic()
+        with self.lock:
+            self.failed_pins.pop(client_ip, None)
+            self._prune_failed_pins_locked(now)
 
     def phone_payload(self) -> dict[str, Any]:
         with self.lock:
@@ -426,10 +506,32 @@ class WebAppState:
         pid = uuid.uuid4().hex[:12]
         with self.lock:
             self.previews[pid] = path
+            while len(self.previews) > _MAX_PREVIEWS:
+                self.previews.pop(next(iter(self.previews)))
         return pid
 
+    def register_upload(self, upload_id: str, dest: Path, original_name: str) -> list[Path]:
+        """Record an uploaded file and return old upload paths evicted to stay bounded."""
+        evicted: list[Path] = []
+        with self.lock:
+            self.uploads[upload_id] = (dest, original_name)
+            while len(self.uploads) > _MAX_UPLOADS:
+                old_id = next(iter(self.uploads))
+                old_path, _name = self.uploads.pop(old_id)
+                for pid, preview_path in list(self.previews.items()):
+                    if preview_path == old_path:
+                        del self.previews[pid]
+                evicted.append(old_path)
+        return evicted
+
     def status_payload(self) -> dict[str, Any]:
-        refresh_tool_cache()
+        # Refresh at most every few seconds: with a separate yt-dlp executable this
+        # lookup spawns a process, and status is polled often by the browser.
+        now = time.monotonic()
+        with self.lock:
+            if now - self.tools_refreshed_at >= _TOOL_REFRESH_SECONDS:
+                refresh_tool_cache()
+                self.tools_refreshed_at = now
         with self.lock:
             vdir = str(self.user_config.videos_dir)
             mdir = str(self.user_config.music_dir)
@@ -499,6 +601,9 @@ class WebAppState:
                 stat = entry.stat()
             except OSError:
                 continue
+            if stat.st_size <= 0:
+                # Empty placeholder claimed by an in-flight or crashed conversion.
+                continue
             encoded = urllib.parse.quote(entry.name)
             items.append(
                 {
@@ -543,6 +648,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def _client_ip(self) -> str:
         addr = self.client_address[0] if self.client_address else ""
         return str(addr)
+
+    def _is_loopback_client(self) -> bool:
+        return _is_loopback_ip(self._client_ip())
 
     def _is_authenticated(self) -> bool:
         """Loopback clients need no PIN; remote LAN/Tailscale clients need the auth cookie."""
@@ -714,31 +822,6 @@ class _RequestHandler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
 
         if path == "/":
-            pin_param = query.get("pin", [""])[0].strip()
-            if pin_param and not self._is_authenticated():
-                client_ip = self._client_ip()
-                if not self.state.check_pin_rate_limit(client_ip):
-                    self._send_pin_page(
-                        "Too many failed attempts. Wait a few minutes.",
-                        status=HTTPStatus.TOO_MANY_REQUESTS,
-                    )
-                    return
-                with self.state.lock:
-                    expected_pin = self.state.access_pin
-                if secrets.compare_digest(pin_param, expected_pin):
-                    try:
-                        self.send_response(HTTPStatus.FOUND)
-                        self.send_header("Set-Cookie", self._auth_cookie_header())
-                        self.send_header("Location", "/")
-                        self.send_header("Cache-Control", "no-store")
-                        self.end_headers()
-                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                        pass
-                    return
-                self.state.record_pin_failure(client_ip)
-                self._send_pin_page("Invalid PIN. Check the 6-digit code on your computer.")
-                return
-
             if not self._is_authenticated():
                 self._send_pin_page(status=HTTPStatus.OK)
                 return
@@ -1021,9 +1104,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
             dest.unlink(missing_ok=True)
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(ex)})
             return
+        if remaining > 0:
+            dest.unlink(missing_ok=True)
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Upload incomplete"})
+            return
 
-        with self.state.lock:
-            self.state.uploads[upload_id] = (dest, original_name)
+        for old_path in self.state.register_upload(upload_id, dest, original_name):
+            with contextlib.suppress(OSError):
+                old_path.unlink(missing_ok=True)
         preview_id = self.state.register_preview(dest)
         info = probe_video(dest)
         self._send_json(
@@ -1039,6 +1127,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_probe(self, body: dict[str, Any]) -> None:
+        if not self._is_loopback_client():
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "Local file paths are only allowed on this computer."},
+            )
+            return
         raw_path = str(body.get("path", "")).strip()
         try:
             video_path = validate_local_video(raw_path, self.state.paths.app_dir)
@@ -1116,6 +1210,24 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown mode: {mode_raw!r}"})
             return
 
+        if not self._is_loopback_client():
+            try:
+                checked_url = validate_url(raw_url)
+            except ValidationError as ex:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
+                return
+            if _blocked_remote_target(checked_url):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "error": (
+                            "Remote clients may not download from local or private "
+                            "network addresses."
+                        )
+                    },
+                )
+                return
+
         playlist_all = bool(body.get("playlist_all", False))
         profile_raw = str(body.get("mp4_profile", "compatibility")).strip().lower()
         mp4_profile = (
@@ -1171,6 +1283,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             source, display_name = entry
         elif source_path_raw:
+            if not self._is_loopback_client():
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "error": (
+                            "Local file paths are only allowed on this computer; "
+                            "upload the video instead."
+                        )
+                    },
+                )
+                return
             try:
                 source = validate_local_video(source_path_raw, self.state.paths.app_dir)
             except ValidationError as ex:
@@ -1224,6 +1347,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self.state.record_pin_failure(client_ip)
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid PIN"})
             return
+        self.state.record_pin_success(client_ip)
         payload = json.dumps({"ok": True}).encode("utf-8")
         self._send_bytes(
             HTTPStatus.OK,

@@ -239,7 +239,7 @@ def read_archive_ids(archive_path: Path) -> set[str]:
     ids: set[str] = set()
     for raw_line in archive_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = raw_line.strip()
-        if not line:
+        if not line or line.startswith("#"):
             continue
         parts = line.split()
         ids.add(parts[-1])

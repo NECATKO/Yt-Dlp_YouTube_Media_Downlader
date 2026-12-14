@@ -182,10 +182,10 @@ class TestArchiveDownload:
         assert extra_args[extra_args.index("--sleep-requests") + 1] == "1.5"
         assert t("prompt_playlist") not in ui.prompts
 
-    def test_lookup_failure_falls_back_to_the_handle(
+    def test_lookup_failure_never_falls_back_to_the_handle(
         self, monkeypatch, tmp_path: Path, paths: AppPaths
     ) -> None:
-        ui = ScriptedUI([ARCHIVE, EXIT])
+        ui = ScriptedUI([ARCHIVE, EXIT], exit_on_failure=True)
         runner = Recorder()
 
         def failing_listing(*_args: Any) -> PlaylistListing:
@@ -194,12 +194,10 @@ class TestArchiveDownload:
         monkeypatch.setattr(session_module, "fetch_listing", failing_listing)
         session = _session(monkeypatch, tmp_path, paths, ui, CHANNEL_URL, runner)
 
-        assert session._process_one_cycle() == CycleOutcome.EXIT_SUCCESS
-
-        cmd = runner.calls[0]["cmd"]
-        assert cmd[cmd.index("--download-archive") + 1] == str(
-            paths.archives_dir / "channel_ChannelHandle_archive.txt"
-        )
+        assert session._process_one_cycle() == CycleOutcome.EXIT_FAILURE
+        assert runner.calls == []
+        assert not (paths.archives_dir / "channel_ChannelHandle_archive.txt").exists()
+        assert t("playlist_fetch_failed") in ui.text()
 
 
 TAB_URL = CHANNEL_URL + "/videos"
@@ -299,10 +297,10 @@ class TestArchiveChannelScope:
         assert runner.calls[0]["cmd"][-1] == CHANNEL_URL
         assert expected == [all_ids]
 
-    def test_a_listing_failure_still_keys_the_channel_and_downloads_it_whole(
+    def test_a_listing_failure_without_a_channel_id_does_not_download(
         self, monkeypatch, tmp_path: Path, paths: AppPaths
     ) -> None:
-        ui = ScriptedUI([ARCHIVE, EXIT])
+        ui = ScriptedUI([ARCHIVE, EXIT], exit_on_failure=True)
         runner = Recorder()
 
         def failing_listing(*_args: Any) -> PlaylistListing:
@@ -311,12 +309,28 @@ class TestArchiveChannelScope:
         monkeypatch.setattr(session_module, "fetch_listing", failing_listing)
         session = _session(monkeypatch, tmp_path, paths, ui, TAB_URL, runner)
 
-        session._process_one_cycle()
+        assert session._process_one_cycle() == CycleOutcome.EXIT_FAILURE
+        assert runner.calls == []
+
+    def test_a_listing_failure_with_a_channel_id_url_uses_the_url_id(
+        self, monkeypatch, tmp_path: Path, paths: AppPaths
+    ) -> None:
+        ui = ScriptedUI([ARCHIVE, EXIT])
+        runner = Recorder()
+        id_url = f"https://www.youtube.com/channel/{CHANNEL_ID}"
+
+        def failing_listing(*_args: Any) -> PlaylistListing:
+            raise PlaylistError("returncode=1\nstderr:\nERROR: Unable to download webpage")
+
+        monkeypatch.setattr(session_module, "fetch_listing", failing_listing)
+        session = _session(monkeypatch, tmp_path, paths, ui, id_url, runner)
+
+        assert session._process_one_cycle() == CycleOutcome.EXIT_SUCCESS
 
         cmd = runner.calls[0]["cmd"]
-        assert cmd[-1] == CHANNEL_URL
+        assert cmd[-1] == id_url
         assert cmd[cmd.index("--download-archive") + 1] == str(
-            paths.archives_dir / "channel_ChannelHandle_archive.txt"
+            paths.archives_dir / f"channel_{CHANNEL_ID}_archive.txt"
         )
 
     def test_the_bare_channel_url_is_used_as_is_without_a_notice(

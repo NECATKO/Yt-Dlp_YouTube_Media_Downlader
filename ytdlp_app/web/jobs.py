@@ -30,6 +30,7 @@ from ..gif import (
     probe_video,
     resolve_gif_output_path,
 )
+from ..i18n import t
 from ..logging_utils import append_log, now_stamp, strip_ansi
 from ..models import ContainerChoice, DownloadMode, ProfileChoice
 from ..netctx import LISTING_TIMEOUT_SECONDS, NetworkContext
@@ -47,12 +48,19 @@ from ..playlist import (
     read_archive_ids,
     video_id_from_url,
 )
-from ..preflight import ListingStatus, guarded_listing
+from ..preflight import (
+    MIN_FREE_BYTES,
+    ListingStatus,
+    format_size,
+    free_bytes,
+    guarded_listing,
+)
 from ..redact import redact_secrets, register_proxy
 from ..system import (
     MIN_YTDLP_VERSION,
     deno_available,
     ffmpeg_available,
+    impersonation_available,
     refresh_tool_cache,
     yt_dlp_available,
     ytdlp_too_old,
@@ -401,6 +409,18 @@ class JobManager:
                 },
             )
 
+    def _warn_low_disk_space(self, job_id: str, base_dir: Path, log_path: Path) -> None:
+        """Log the console's low-space warning; the GUI has no prompt to ask, so it continues."""
+        try:
+            free = free_bytes(base_dir)
+        except OSError:
+            return
+        if free >= MIN_FREE_BYTES:
+            return
+        message = t("disk_low_warning", needed=format_size(MIN_FREE_BYTES), free=format_size(free))
+        self._append_log(job_id, message)
+        append_log(log_path, f"\n[INFO {_iso_now()}] Low disk space: free {free} bytes\n")
+
     def _update_job(
         self,
         job_id: str,
@@ -512,6 +532,7 @@ class JobManager:
             paths.logs_dir.mkdir(parents=True, exist_ok=True)
             log_path = paths.logs_dir / f"gif_local_{now_stamp()}.log"
             self._update_job(job.id, stage="Probing source video...", log_path=log_path)
+            self._warn_low_disk_space(job.id, gifs_dir, log_path)
 
             if not ffmpeg_available():
                 self._finish_job(
@@ -656,6 +677,12 @@ class JobManager:
                     notifications=settings.notifications,
                 )
                 return
+            if not deno_available():
+                self._append_log(job.id, t("warn_deno_missing"))
+            if mode != DownloadMode.GIF and not ffmpeg_available():
+                self._append_log(job.id, t("error_ffmpeg_not_found"))
+            if mode == DownloadMode.ARCHIVE and impersonation_available() is False:
+                self._append_log(job.id, t("warn_impersonation_missing"))
 
             if mode == DownloadMode.GIF:
                 assert opts is not None
@@ -698,6 +725,7 @@ class JobManager:
         paths.logs_dir.mkdir(parents=True, exist_ok=True)
         log_path = paths.logs_dir / f"yt-dlp_gif_single_{now_stamp()}.log"
         self._update_job(job.id, stage="Downloading video for GIF...", log_path=log_path)
+        self._warn_low_disk_space(job.id, gifs_dir, log_path)
 
         work_dir = gifs_dir / f".work_{job.id}"
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -904,6 +932,22 @@ class JobManager:
                     notifications=settings.notifications,
                 )
                 return
+            if guarded.status is ListingStatus.FAILED:
+                failure = redact_secrets(guarded.error)
+                self._append_log(job.id, f"{t('playlist_fetch_failed')}: {failure}")
+                channel_id_known = is_channel_url(url) and channel_id_from_url(url) is not None
+                if archive_mode and not channel_id_known:
+                    # Never key a channel archive by a handle guess when the listing
+                    # could not tell us the real channel id.
+                    self._finish_job(
+                        job.id,
+                        status="failed",
+                        stage="Failed",
+                        error=f"{t('playlist_fetch_failed')}: {failure}",
+                        notifications=settings.notifications,
+                    )
+                    return
+                append_log(log_path, f"\n[WARN {_iso_now()}] Listing failed: {failure}\n")
             listing = guarded.value
 
         key = playlist_id
@@ -935,6 +979,7 @@ class JobManager:
             return
 
         targets.base_dir.mkdir(parents=True, exist_ok=True)
+        self._warn_low_disk_space(job.id, targets.base_dir, log_path)
         cmd_builder = CommandBuilder(
             url=url,
             output_template=targets.output_template,

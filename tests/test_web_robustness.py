@@ -15,11 +15,13 @@ from ytdlp_app import gif as gif_module
 from ytdlp_app import shortcut as shortcut_module
 from ytdlp_app.exceptions import ValidationError
 from ytdlp_app.gif import GifOptions, GifPreset, convert_video_to_gif
-from ytdlp_app.models import AppPaths, UserConfig
+from ytdlp_app.models import AppPaths, DownloadMode, UserConfig
 from ytdlp_app.notify import NotificationEvent, send_ntfy, send_telegram
+from ytdlp_app.preflight import GuardedListing, ListingStatus
 from ytdlp_app.session import InteractiveSession
 from ytdlp_app.settings import AppSettings, GifSettings, NotificationSettings
 from ytdlp_app.shortcut import create_desktop_shortcut
+from ytdlp_app.web import jobs as jobs_module
 from ytdlp_app.web.jobs import JobManager, WebJobSink
 from ytdlp_app.web.server import WebAppState, _RequestHandler
 
@@ -87,6 +89,139 @@ class TestJobsAlwaysEnd:
         state.cleanup()
 
         assert cleaned_up.is_set()
+
+
+class TestWebDownloadPreflight:
+    def _patch_tools(self, monkeypatch) -> None:
+        monkeypatch.setattr(jobs_module, "yt_dlp_available", lambda: True)
+        monkeypatch.setattr(jobs_module, "ytdlp_version", lambda: "2026.01.01")
+        monkeypatch.setattr(jobs_module, "deno_available", lambda: True)
+        monkeypatch.setattr(jobs_module, "ffmpeg_available", lambda: True)
+        monkeypatch.setattr(jobs_module, "impersonation_available", lambda: True)
+
+    def test_a_channel_archive_listing_failure_fails_the_job_without_downloading(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        self._patch_tools(monkeypatch)
+        videos = tmp_path / "videos"
+        music = tmp_path / "music"
+        videos.mkdir()
+        music.mkdir()
+        manager = JobManager()
+        monkeypatch.setattr(
+            jobs_module,
+            "guarded_listing",
+            lambda *_a, **_k: GuardedListing(ListingStatus.FAILED, error="network down"),
+        )
+        called: list[object] = []
+        monkeypatch.setattr(
+            jobs_module, "run_cmd_tee", lambda *args, **kwargs: called.append(args) or 0
+        )
+
+        job = manager.start_download(
+            raw_url="https://www.youtube.com/@ChannelHandle",
+            mode=DownloadMode.ARCHIVE,
+            config=UserConfig("x", videos, music),
+            paths=_paths(tmp_path),
+            settings=AppSettings(),
+            playlist_all=True,
+        )
+
+        assert manager.wait_for_jobs(5.0)
+        record = manager.get_job(job.id)
+        assert record is not None
+        assert record["status"] == "failed"
+        assert "network down" in (record["error"] or "")
+        assert called == []
+
+    def test_a_playlist_listing_failure_is_logged_and_the_download_still_runs(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        self._patch_tools(monkeypatch)
+        videos = tmp_path / "videos"
+        music = tmp_path / "music"
+        videos.mkdir()
+        music.mkdir()
+        manager = JobManager()
+        monkeypatch.setattr(
+            jobs_module,
+            "guarded_listing",
+            lambda *_a, **_k: GuardedListing(ListingStatus.FAILED, error="network down"),
+        )
+        called: list[object] = []
+        monkeypatch.setattr(
+            jobs_module, "run_cmd_tee", lambda *args, **kwargs: called.append(args) or 0
+        )
+
+        job = manager.start_download(
+            raw_url="https://www.youtube.com/playlist?list=PL123456789",
+            mode=DownloadMode.VIDEO,
+            config=UserConfig("x", videos, music),
+            paths=_paths(tmp_path),
+            settings=AppSettings(),
+            playlist_all=True,
+        )
+
+        assert manager.wait_for_jobs(5.0)
+        record = manager.get_job(job.id)
+        assert record is not None
+        assert len(called) == 1
+        assert any("Could not fetch the playlist entries" in line for line in record["logs"])
+
+    def test_low_disk_space_is_warned_in_the_job_log(self, monkeypatch, tmp_path: Path) -> None:
+        manager = JobManager()
+        job = manager._create_job("download", "mp4", "title")
+        monkeypatch.setattr(jobs_module, "free_bytes", lambda _p: 1024)
+        log_path = tmp_path / "job.log"
+
+        manager._warn_low_disk_space(job.id, tmp_path, log_path)
+
+        record = manager.get_job(job.id)
+        assert record is not None
+        assert any("Not enough free space" in line for line in record["logs"])
+        assert "Low disk space" in log_path.read_text(encoding="utf-8")
+
+    def test_upload_and_preview_handles_are_bounded(self, tmp_path: Path) -> None:
+        from ytdlp_app.web.server import _MAX_PREVIEWS, _MAX_UPLOADS  # noqa: PLC0415
+
+        state = WebAppState(
+            paths=_paths(tmp_path),
+            cfg={},
+            user_config=UserConfig("x", tmp_path / "v", tmp_path / "m"),
+            settings=AppSettings(),
+        )
+        first = tmp_path / "first.mp4"
+        first.write_bytes(b"x")
+        state.register_upload("u0", first, first.name)
+        first_preview = state.register_preview(first)
+
+        for index in range(1, _MAX_UPLOADS + 1):
+            path = tmp_path / f"u{index}.mp4"
+            path.write_bytes(b"x")
+            evicted = state.register_upload(f"u{index}", path, path.name)
+
+        assert evicted == [first]
+        assert "u0" not in state.uploads
+        assert first_preview not in state.previews
+
+        for index in range(_MAX_PREVIEWS + 10):
+            state.register_preview(tmp_path / f"p{index}.mp4")
+        assert len(state.previews) == _MAX_PREVIEWS
+
+    def test_gallery_skips_empty_placeholder_gifs(self, tmp_path: Path) -> None:
+        videos = tmp_path / "videos"
+        gifs = videos / "GIFs"
+        gifs.mkdir(parents=True)
+        (gifs / "broken.gif").write_bytes(b"")
+        (gifs / "good.gif").write_bytes(b"GIF89a data")
+        state = WebAppState(
+            paths=_paths(tmp_path),
+            cfg={},
+            user_config=UserConfig("x", videos, tmp_path / "music"),
+            settings=AppSettings(),
+        )
+
+        assert [item["name"] for item in state.list_gifs()] == ["good.gif"]
 
 
 class TestGifProgress:

@@ -255,11 +255,15 @@ def save_settings(config_file: Path, cfg: dict[str, Any], settings: AppSettings)
     Raises:
         OSError: The file could not be written; ``cfg`` is then unchanged.
     """
+    # Never downgrade a config written by a newer version: migrate_config leaves
+    # such a file alone, and saving our settings must not turn its version
+    # marker back into ours.
+    version = max(_version_of(cfg), CONFIG_VERSION)
     updated = {
         **cfg,
         "settings": settings.to_dict(),
         "saved_at": datetime.now().isoformat(timespec="seconds"),
-        "config_version": CONFIG_VERSION,
+        "config_version": version,
     }
     save_config(config_file, updated)
     cfg.update(updated)

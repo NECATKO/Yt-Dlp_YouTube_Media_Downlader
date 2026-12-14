@@ -195,6 +195,31 @@ class TestAuditCommand:
         assert (data_dir / "archives" / "a.txt").read_text(encoding="utf-8") == "youtube gone\n"
 
 
+class TestGuiPinValidation:
+    @pytest.mark.parametrize("bad", ["12", "12345", "1234567", "abcdef", "12 345"])
+    def test_a_custom_pin_must_be_six_digits(
+        self, tmp_path: Path, bad: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from ytdlp_app.models import AppPaths  # noqa: PLC0415
+        from ytdlp_app.ui import ConsoleUI  # noqa: PLC0415
+
+        paths = AppPaths(
+            tmp_path, tmp_path / "config.json", tmp_path / "logs", tmp_path / "archives"
+        )
+
+        code = app._gui_command(
+            ["--pin", bad],
+            cfg={},
+            paths=paths,
+            app_name="yt-dlp-downloader",
+            portable_dir=None,
+            ui=ConsoleUI(),
+        )
+
+        assert code == 2
+        assert "6 digits" in capsys.readouterr().out
+
+
 class TestConsoleEncoding:
     def test_a_console_that_cannot_encode_turkish_does_not_crash_the_app(self) -> None:
         import io  # noqa: PLC0415

@@ -268,11 +268,20 @@ class TestPhoneAuthAndEndpoints:
         )
         assert bad_code == 401
 
-        # QR quick-login via GET /?pin=654321 sets HttpOnly cookie and redirects to /
-        qr_code, qr_hdrs, _ = _http(f"{base_url}/?pin=654321")
-        assert qr_code == 302
-        assert qr_hdrs.get("Location") == "/"
-        cookie_hdr = qr_hdrs.get("Set-Cookie", "")
+        # A GET with ?pin= no longer logs in: credentials must go in a POST body.
+        leak_code, leak_hdrs, leak_body = _http(f"{base_url}/?pin=654321")
+        assert leak_code == 200
+        assert "Set-Cookie" not in leak_hdrs
+        assert b"Enter the 6-digit PIN" in leak_body
+        assert _http(f"{base_url}/api/status")[0] == 401
+
+        # POST /api/auth/pin returns the HttpOnly auth cookie.
+        login_code, login_hdrs, login_body = _http(
+            f"{base_url}/api/auth/pin", method="POST", json_body={"pin": "654321"}
+        )
+        assert login_code == 200
+        assert json.loads(login_body)["ok"] is True
+        cookie_hdr = login_hdrs.get("Set-Cookie", "")
         assert "ytdlp_auth=" in cookie_hdr and "HttpOnly" in cookie_hdr
         cookie_pair = cookie_hdr.split(";", 1)[0]
 
@@ -296,7 +305,7 @@ class TestPhoneAuthAndEndpoints:
         assert stale_code == 401
 
     def test_pin_rate_limiting_blocks_brute_force(self, monkeypatch, lan_server) -> None:
-        base_url, _state = lan_server
+        base_url, state = lan_server
         monkeypatch.setattr(
             web_server_mod._RequestHandler, "_client_ip", lambda _self: "192.168.1.77"
         )
@@ -309,6 +318,100 @@ class TestPhoneAuthAndEndpoints:
             f"{base_url}/api/auth/pin", method="POST", json_body={"pin": "654321"}
         )
         assert c_blocked == 429
+
+        # A successful login clears that client's failures, and stale IPs are pruned.
+        state.failed_pins["192.168.1.200"] = [0.0]
+        state.record_pin_success("192.168.1.77")
+        assert "192.168.1.77" not in state.failed_pins
+        state.check_pin_rate_limit("192.168.1.201")
+        assert "192.168.1.200" not in state.failed_pins
+
+    def test_qr_quick_link_keeps_pin_in_the_fragment(self, monkeypatch, tmp_path: Path) -> None:
+        monkeypatch.setattr(
+            web_server_mod, "_discover_linux_ipv4", lambda: [("eth0", "192.168.1.9")]
+        )
+        monkeypatch.setattr(web_server_mod, "_is_wsl", lambda: False)
+        state = WebAppState(
+            paths=AppPaths(
+                tmp_path, tmp_path / "config.json", tmp_path / "logs", tmp_path / "archives"
+            ),
+            cfg={},
+            user_config=UserConfig("x", tmp_path / "v", tmp_path / "m"),
+            settings=AppSettings(),
+            allow_lan=True,
+            access_pin="654321",
+        )
+        state.bound_port = 8765
+        payload = state.phone_payload()
+        assert payload["pin"] == "654321"
+        assert payload["endpoints"][0]["quick_url"] == "http://192.168.1.9:8765/#pin=654321"
+        assert "?pin=" not in payload["endpoints"][0]["quick_url"]
+
+    def test_blocked_remote_targets(self, monkeypatch) -> None:
+        from ytdlp_app.web.server import _blocked_remote_target  # noqa: PLC0415
+
+        for url in (
+            "http://127.0.0.1:8080/x",
+            "http://localhost/x",
+            "http://[::1]/x",
+            "http://192.168.1.5/x",
+            "http://10.0.0.1/x",
+            "http://169.254.169.254/latest/meta-data/",
+        ):
+            assert _blocked_remote_target(url) is True, url
+
+        monkeypatch.setattr(
+            web_server_mod.socket,
+            "getaddrinfo",
+            lambda *_a, **_k: [(2, 1, 6, "", ("93.184.216.34", 0))],
+        )
+        assert _blocked_remote_target("https://example.com/x") is False
+
+        def private_lookup(*_a: Any, **_k: Any) -> list[Any]:
+            return [(2, 1, 6, "", ("192.168.1.9", 0))]
+
+        monkeypatch.setattr(web_server_mod.socket, "getaddrinfo", private_lookup)
+        assert _blocked_remote_target("https://rebind.example/x") is True
+
+    def test_remote_clients_cannot_probe_local_paths_or_target_private_urls(
+        self, monkeypatch, lan_server, tmp_path: Path
+    ) -> None:
+        base_url, state = lan_server
+        monkeypatch.setattr(
+            web_server_mod._RequestHandler, "_client_ip", lambda _self: "100.127.50.99"
+        )
+        login_code, login_hdrs, _ = _http(
+            f"{base_url}/api/auth/pin", method="POST", json_body={"pin": "654321"}
+        )
+        assert login_code == 200
+        cookie = login_hdrs["Set-Cookie"].split(";", 1)[0]
+        headers = {"Cookie": cookie, "X-Session-Token": state.session_token}
+
+        video = tmp_path / "clip.mp4"
+        video.write_bytes(b"x")
+        probe_code, _, _ = _http(
+            f"{base_url}/api/probe",
+            method="POST",
+            headers=headers,
+            json_body={"path": str(video)},
+        )
+        assert probe_code == 403
+
+        gif_code, _, _ = _http(
+            f"{base_url}/api/jobs/local-gif",
+            method="POST",
+            headers=headers,
+            json_body={"path": str(video)},
+        )
+        assert gif_code == 403
+
+        dl_code, _, _ = _http(
+            f"{base_url}/api/jobs/download",
+            method="POST",
+            headers=headers,
+            json_body={"url": "http://127.0.0.1:9/x", "mode": "mp4"},
+        )
+        assert dl_code == 403
 
     def test_notification_secrets_masked_and_kept_and_test_endpoint_works(
         self, monkeypatch, lan_server

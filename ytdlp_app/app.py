@@ -144,6 +144,17 @@ def _gui_command(
         "--no-browser", action="store_true", help="Do not open the web browser automatically"
     )
     parsed = parser.parse_args(list(argv))
+    if parsed.pin is not None:
+        pin = str(parsed.pin).strip()
+        if len(pin) != 6 or not pin.isdigit():
+            ui.print(
+                paint(
+                    "--pin must be exactly 6 digits (0-9), for example --pin 482913.",
+                    Colors.RED,
+                    Colors.BOLD,
+                )
+            )
+            return 2
 
     bind_host = (
         parsed.host if parsed.host is not None else ("0.0.0.0" if parsed.lan else DEFAULT_HOST)
@@ -189,7 +200,7 @@ def _gui_command(
         portable=portable_dir is not None,
         allow_lan=allow_lan,
     )
-    if parsed.pin:
+    if parsed.pin is not None:
         state.access_pin = str(parsed.pin).strip()
 
     def announce(url: str) -> None:
