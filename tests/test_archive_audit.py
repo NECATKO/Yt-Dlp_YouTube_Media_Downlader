@@ -27,6 +27,9 @@ def world(tmp_path: Path) -> dict[str, Path]:
     music = tmp_path / "Music"
     videos.mkdir()
     music.mkdir()
+    # A library that is there: a file nobody recorded shows the drive is connected.
+    (videos / "Someone else's holiday.mp4").write_bytes(b"x")
+    (music / "Someone else's song.mp3").write_bytes(b"x")
     return {"archives": archives, "videos": videos, "music": music, "root": tmp_path}
 
 
@@ -225,6 +228,102 @@ class TestAudit:
 
         after = sorted((p.name, p.read_bytes()) for p in world["archives"].iterdir() if p.is_file())
         assert before == after
+
+
+class TestStorageThatIsNotThere:
+    """An unplugged drive hides every file; that does not prove a single one is gone."""
+
+    IDS = ("v1", "v2", "v3")
+
+    def library(self, world: dict[str, Path], drive: Path) -> tuple[Path, Path]:
+        videos = drive / "Videos"
+        archive = write_archive(world, "single_videos_mp4.txt", list(self.IDS))
+        write_manifest(archive, {i: touch(videos / f"T [{i}].mp4") for i in self.IDS})
+        return archive, videos
+
+    def test_an_unplugged_drive_leaves_nothing_to_repair(self, world: dict[str, Path]) -> None:
+        drive = world["root"] / "usb"
+        archive, videos = self.library(world, drive)
+        drive.rename(world["root"] / "unplugged")
+
+        report = audit_archive(archive, [videos, world["music"]])
+
+        assert (report.missing, report.unverified, report.unavailable) == (0, 3, 3)
+        assert plan_repair(report).remove == ()
+
+    def test_an_empty_folder_where_the_drive_was_is_no_proof_either(
+        self, world: dict[str, Path]
+    ) -> None:
+        """A mount point stays behind empty, and the app creates its folders at startup."""
+        drive = world["root"] / "usb"
+        archive, videos = self.library(world, drive)
+        drive.rename(world["root"] / "unplugged")
+        (videos / "yt-dlp").mkdir(parents=True)
+
+        report = audit_archive(archive, [videos, world["music"]])
+
+        assert plan_repair(report).remove == ()
+        assert report.unavailable == 3
+
+    def test_one_deleted_file_on_a_connected_drive_is_still_repaired(
+        self, world: dict[str, Path]
+    ) -> None:
+        archive, videos = self.library(world, world["root"] / "usb")
+        (videos / "T [v2].mp4").unlink()
+
+        report = audit_archive(archive, [videos, world["music"]])
+
+        assert plan_repair(report).remove == ("v2",)
+        assert report.unavailable == 0
+
+    def test_a_deleted_playlist_folder_on_a_connected_drive_is_still_repaired(
+        self, world: dict[str, Path]
+    ) -> None:
+        archive = write_archive(world, "playlist_PL1_mp4.txt", ["v1"])
+        write_manifest(archive, {"v1": world["videos"] / "yt-dlp" / "Gone list" / "T [v1].mp4"})
+
+        assert plan_repair(audit_archive(archive, [world["videos"]])).remove == ("v1",)
+
+    def test_a_record_on_a_former_drive_is_not_repaired_while_that_drive_is_away(
+        self, world: dict[str, Path]
+    ) -> None:
+        """The download folder was changed since: the old one is no configured root."""
+        drive = world["root"] / "usb"
+        archive, _videos = self.library(world, drive)
+        drive.rename(world["root"] / "unplugged")
+
+        report = audit_archive(archive, [world["videos"], world["music"]])
+
+        assert plan_repair(report).remove == ()
+        assert report.unavailable == 3
+
+    def test_a_file_deleted_from_a_former_folder_that_is_still_there_is_repaired(
+        self, world: dict[str, Path]
+    ) -> None:
+        archive, videos = self.library(world, world["root"] / "old disk")
+        (videos / "T [v3].mp4").unlink()
+
+        report = audit_archive(archive, [world["videos"], world["music"]])
+
+        assert plan_repair(report).remove == ("v3",)
+
+    def test_the_report_says_why_the_records_were_left_alone(
+        self, world: dict[str, Path], capsys
+    ) -> None:
+        drive = world["root"] / "usb"
+        archive, videos = self.library(world, drive)
+        drive.rename(world["root"] / "unplugged")
+        before = archive.read_text(encoding="utf-8")
+
+        code = main(["--repair", "--apply"], archives_dir=world["archives"], roots=[videos])
+        repair_out = capsys.readouterr().out
+        main([], archives_dir=world["archives"], roots=[videos])
+        report_out = capsys.readouterr().out
+
+        assert code == 0
+        assert archive.read_text(encoding="utf-8") == before
+        for out in (repair_out, report_out):
+            assert "3 recorded file(s)" in out and "drive" in out
 
 
 class TestRepairPlan:

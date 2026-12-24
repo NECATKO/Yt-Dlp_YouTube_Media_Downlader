@@ -211,6 +211,8 @@ class TestStatusSettingsAndAudit:
             f"gone123\t{tmp_path / 'Videos' / 'missing.mp4'}\n", encoding="utf-8"
         )
 
+        (tmp_path / "Videos" / "another.mp4").write_bytes(b"x")
+
         code, _, body = _request(base_url, "/api/audit")
         assert code == 200
         archives = json.loads(body)["archives"]
@@ -223,6 +225,29 @@ class TestStatusSettingsAndAudit:
         repaired = json.loads(rep_body)["repaired"]
         assert repaired[0]["removed"] == 1
         assert "gone123" not in archive.read_text(encoding="utf-8")
+
+    def test_repair_changes_nothing_while_the_download_drive_is_away(
+        self, web_server, tmp_path: Path
+    ) -> None:
+        base_url, state = web_server
+        state.paths.archives_dir.mkdir(parents=True, exist_ok=True)
+        archive = state.paths.archives_dir / "single_videos_mp4.txt"
+        archive.write_text("youtube v1\n", encoding="utf-8")
+        archive.with_name("single_videos_mp4.files.tsv").write_text(
+            f"v1\t{tmp_path / 'Videos' / 'T [v1].mp4'}\n", encoding="utf-8"
+        )
+        (tmp_path / "Videos").rmdir()
+
+        _, _, body = _request(base_url, "/api/audit")
+        row = json.loads(body)["archives"][0]
+        code, _, rep_body = _request(
+            base_url, "/api/audit/repair", method="POST", token=state.session_token, json_body={}
+        )
+
+        assert (row["missing"], row["unavailable"]) == (0, 1)
+        assert code == 200
+        assert json.loads(rep_body)["repaired"] == []
+        assert archive.read_text(encoding="utf-8") == "youtube v1\n"
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="requires ffmpeg and ffprobe")

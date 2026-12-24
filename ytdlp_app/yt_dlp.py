@@ -330,13 +330,15 @@ class CommandBuilder:
         section: str | None = None,
         max_height: int | None = 1080,
         use_archive: bool = False,
+        max_duration: float | None = None,
     ) -> list[str]:
         """Build command to download a video stream suitable for GIF conversion.
 
         Audio is omitted because GIFs are silent; video-only streams are smaller and
         faster to download, with a fallback to combined streams when no video-only
         rendition exists. When ``section`` is given (e.g. ``"*10-20"``), yt-dlp uses
-        ffmpeg to download only that clip range.
+        ffmpeg to download only that clip range. A video known to last longer than
+        ``max_duration`` seconds is skipped, which yt-dlp does not count as an error.
         """
         cap = _height_filter(self._cap(max_height))
         fmt = f"bv*{cap}/b{cap}"
@@ -350,6 +352,8 @@ class CommandBuilder:
         ]
         if section:
             cmd.extend(["--download-sections", section, "--force-keyframes-at-cuts"])
+        if max_duration is not None:
+            cmd.extend(["--match-filters", f"duration <=? {max_duration:g}"])
         cmd.extend(
             [
                 *plugin_dirs_args(),

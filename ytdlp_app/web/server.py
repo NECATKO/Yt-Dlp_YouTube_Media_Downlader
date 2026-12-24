@@ -2,7 +2,8 @@
 
 Binds to loopback (127.0.0.1) by default. With ``--lan`` it listens on every
 interface and remote clients must enter a 6-digit PIN (rate limited per IP)
-before they get an auth cookie; loopback clients never need it. Host headers
+before they get an auth cookie; the browser on this machine never needs it, but
+whatever reaches the server through a proxy on this machine does. Host headers
 are verified and a per-session CSRF token guards all mutating endpoints. Video
 uploads stream directly to disk, and Server-Sent Events (SSE) carry real-time job
 progress and logs.
@@ -20,8 +21,10 @@ import queue
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -66,6 +69,8 @@ from .jobs import JobManager
 from .qr import make_qr_svg
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from ..models import AppPaths
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -90,6 +95,18 @@ _MAX_PREVIEWS = 64
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
+#: Headers a reverse proxy adds. One that rewrites Host to the upstream address (nginx
+#: does by default) is told from the local browser by these alone.
+_PROXY_HEADERS = (
+    "Forwarded",
+    "Via",
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Real-IP",
+    "CF-Connecting-IP",
+    "Tailscale-User-Login",
+)
 _AUTH_COOKIE_NAME = "ytdlp_auth"
 _PIN_MAX_FAILURES = 10
 #: How long stopping the server waits for cancelled jobs (exec's interrupt and
@@ -649,12 +666,22 @@ class _RequestHandler(BaseHTTPRequestHandler):
         addr = self.client_address[0] if self.client_address else ""
         return str(addr)
 
-    def _is_loopback_client(self) -> bool:
-        return _is_loopback_ip(self._client_ip())
+    def _is_local_client(self) -> bool:
+        """Whether the request comes from a program on this machine, for itself.
+
+        A connection from loopback is not enough: a reverse proxy here (``tailscale
+        serve``, nginx, a tunnel) connects from loopback too, on behalf of anyone. The
+        request must also be addressed to loopback and carry no proxy's header.
+        """
+        return (
+            _is_loopback_ip(self._client_ip())
+            and _extract_host(self.headers.get("Host", "")) in _LOOPBACK_HOSTS
+            and not any(name in self.headers for name in _PROXY_HEADERS)
+        )
 
     def _is_authenticated(self) -> bool:
-        """Loopback clients need no PIN; remote LAN/Tailscale clients need the auth cookie."""
-        if _is_loopback_ip(self._client_ip()):
+        """Local clients need no PIN; every other one needs the auth cookie."""
+        if self._is_local_client():
             return True
         if not self.state.allow_lan:
             return False
@@ -919,6 +946,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                             "present": r.present,
                             "missing": r.missing,
                             "unverified": r.unverified,
+                            "unavailable": r.unavailable,
                             "missing_ids": list(r.missing_ids[:25]),
                         }
                         for r in reports
@@ -1127,7 +1155,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_probe(self, body: dict[str, Any]) -> None:
-        if not self._is_loopback_client():
+        if not self._is_local_client():
             self._send_json(
                 HTTPStatus.FORBIDDEN,
                 {"error": "Local file paths are only allowed on this computer."},
@@ -1210,7 +1238,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown mode: {mode_raw!r}"})
             return
 
-        if not self._is_loopback_client():
+        if not self._is_local_client():
             try:
                 checked_url = validate_url(raw_url)
             except ValidationError as ex:
@@ -1237,12 +1265,13 @@ class _RequestHandler(BaseHTTPRequestHandler):
         remux_container = ContainerChoice.MP4 if container_raw == "mp4" else ContainerChoice.MKV
 
         gif_options: GifOptions | None = None
+        allow_long = False
         if mode == DownloadMode.GIF:
             try:
-                gif_data = body.get("gif")
-                gif_options = self._parse_gif_options(
-                    gif_data if isinstance(gif_data, dict) else {}
-                )
+                raw_gif = body.get("gif")
+                gif_data = raw_gif if isinstance(raw_gif, dict) else {}
+                gif_options = self._parse_gif_options(gif_data)
+                allow_long = gif_data.get("allow_long") is True
             except (ValidationError, ValueError) as ex:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
                 return
@@ -1263,6 +1292,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 mp4_profile=mp4_profile,
                 remux_container=remux_container,
                 gif_options=gif_options,
+                allow_long_gif=allow_long,
             )
         except ValidationError as ex:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
@@ -1283,7 +1313,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 return
             source, display_name = entry
         elif source_path_raw:
-            if not self._is_loopback_client():
+            if not self._is_local_client():
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {
@@ -1308,8 +1338,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            gif_data = body.get("gif")
-            options = self._parse_gif_options(gif_data if isinstance(gif_data, dict) else body)
+            raw_gif = body.get("gif")
+            gif_data = raw_gif if isinstance(raw_gif, dict) else body
+            options = self._parse_gif_options(gif_data)
         except (ValidationError, ValueError) as ex:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
             return
@@ -1319,14 +1350,19 @@ class _RequestHandler(BaseHTTPRequestHandler):
             paths = self.state.paths
             notifications = self.state.settings.notifications
 
-        job = self.state.jobs.start_local_gif(
-            source=source,
-            options=options,
-            config=config,
-            paths=paths,
-            display_name=display_name,
-            notifications=notifications,
-        )
+        try:
+            job = self.state.jobs.start_local_gif(
+                source=source,
+                options=options,
+                config=config,
+                paths=paths,
+                display_name=display_name,
+                notifications=notifications,
+                allow_long=gif_data.get("allow_long") is True,
+            )
+        except ValidationError as ex:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
+            return
         self._send_json(HTTPStatus.ACCEPTED, {"job": job.to_dict(include_logs=False)})
 
     def _handle_pin_login(self, body: dict[str, Any]) -> None:
@@ -1537,6 +1573,37 @@ def is_gui_running(host: str, port: int, *, timeout: float = 0.5) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _stop_on_signals(server: _WebHTTPServer) -> Iterator[list[int]]:
+    """Turn SIGTERM and SIGHUP into an orderly stop; yields the signals received.
+
+    Left to their default they end the process on the spot: yt-dlp and ffmpeg run in
+    process groups of their own and would go on without it, and the uploads would stay.
+    A signal that is ignored (SIGHUP under nohup) stays ignored. Windows ends a process
+    without asking it; its job object takes the children along.
+    """
+    received: list[int] = []
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield received
+        return
+
+    def stop(signum: int, _frame: object) -> None:
+        received.append(signum)
+        # shutdown() waits for serve_forever, which this handler interrupted.
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    previous = {
+        number: signal.signal(number, stop)
+        for number in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(number) not in (signal.SIG_IGN, None)
+    }
+    try:
+        yield received
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def serve_web_gui(
     state: WebAppState,
     *,
@@ -1546,7 +1613,7 @@ def serve_web_gui(
     on_ready: Any | None = None,
     reuse_running: bool = True,
 ) -> int:
-    """Start the local Web GUI server and block until Ctrl+C or shutdown request.
+    """Start the local Web GUI server and block until Ctrl+C, a signal or a shutdown request.
 
     When ``reuse_running`` is True and an instance is already listening on ``host:port``,
     opens that URL in the browser instead of spawning a duplicate server.
@@ -1570,11 +1637,15 @@ def serve_web_gui(
         on_ready(url)
     if open_browser:
         threading.Timer(0.25, lambda: open_url_in_browser(url)).start()
-    try:
-        server.serve_forever(poll_interval=0.25)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        state.cleanup()
+    with _stop_on_signals(server) as received:
+        try:
+            server.serve_forever(poll_interval=0.25)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+            state.cleanup()
+    if received:
+        # Everything is stopped; now end the way the sender of the signal expects.
+        signal.raise_signal(received[0])
     return 0

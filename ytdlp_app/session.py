@@ -29,6 +29,7 @@ from .gif import (
     format_timestamp,
     is_single_video_url_for_gif,
     keep_gif_source,
+    long_gif,
     looks_like_local_video,
     parse_timestamp,
     probe_video,
@@ -87,6 +88,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .exec import OutputSink
+    from .gif import GifResult, VideoInfo
     from .preflight import GuardedListing
     from .ui import UI
 
@@ -499,6 +501,20 @@ class InteractiveSession:
             keep_source=keep_source,
         )
 
+    def _confirm_gif_length(self, info: VideoInfo | None, options: GifOptions) -> bool:
+        """Ask before making a very long or large GIF; False when the user declines."""
+        estimate = long_gif(info, options)
+        if estimate is None:
+            return True
+        self.ui.print(
+            paint(t("gif_long_warning", estimate=estimate.describe()), Colors.YELLOW, Colors.BOLD)
+        )
+        choices = [t("gif_long_continue"), t("gif_long_cancel")]
+        if self.ui.pick(t("gif_long_prompt"), choices) == 1:
+            return True
+        self.ui.print(paint(t("gif_long_cancelled"), Colors.YELLOW))
+        return False
+
     def _run_local_gif_flow(self, *, initial_path: Path | None = None) -> None:
         """Interactively convert a local video file into an animated GIF."""
         refresh_tool_cache()
@@ -547,6 +563,8 @@ class InteractiveSession:
             )
 
         options = self._ask_gif_options(allow_keep_source=False)
+        if not self._confirm_gif_length(info, options):
+            return
         gifs_dir = self.config.videos_dir / "GIFs"
         gifs_dir.mkdir(parents=True, exist_ok=True)
         self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -609,6 +627,10 @@ class InteractiveSession:
             return CycleOutcome.CONTINUE
 
         options = self._ask_gif_options(allow_keep_source=True)
+        # An end time tells the length now; the rest is known once the video is here.
+        asked = long_gif(None, options) is not None
+        if asked and not self._confirm_gif_length(None, options):
+            return CycleOutcome.CONTINUE
         gifs_dir = self.config.videos_dir / "GIFs"
         gifs_dir.mkdir(parents=True, exist_ok=True)
         self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -650,6 +672,7 @@ class InteractiveSession:
         keep_work_dir = False
         kept: Path | None = None
         keep_error: OSError | None = None
+        result: GifResult | None = None
         try:
             rc = run_cmd_tee(cmd, log_path, stop_on_ban=True, sink=self.sink, cancel=self.cancel)
             if rc == 130 or (self.cancel is not None and self.cancel.is_set()):
@@ -676,21 +699,24 @@ class InteractiveSession:
 
             source_video = downloaded[0]
             conv_opts = options.without_trim() if section else options
-            output_path = resolve_gif_output_path(source_video, gifs_dir, trim_tag=options.trim_tag)
-            self.ui.print(paint(t("gif_converting", summary=options.summary()), Colors.MAGENTA))
-            result = convert_video_to_gif(
-                source_video,
-                gifs_dir,
-                conv_opts,
-                log_path=log_path,
-                sink=self.sink,
-                cancel=self.cancel,
-                output_path=output_path,
-            )
+            if asked or self._confirm_gif_length(probe_video(source_video), conv_opts):
+                output_path = resolve_gif_output_path(
+                    source_video, gifs_dir, trim_tag=options.trim_tag
+                )
+                self.ui.print(paint(t("gif_converting", summary=options.summary()), Colors.MAGENTA))
+                result = convert_video_to_gif(
+                    source_video,
+                    gifs_dir,
+                    conv_opts,
+                    log_path=log_path,
+                    sink=self.sink,
+                    cancel=self.cancel,
+                    output_path=output_path,
+                )
 
             if options.keep_source:
-                # The GIF exists by now: a failed move is reported on its own, and the
-                # source stays in the work folder instead of being deleted with it.
+                # The GIF is made (or declined) by now: a failed move is reported on its
+                # own, and the source stays in the work folder, not deleted with it.
                 try:
                     kept = keep_gif_source(
                         source_video,
@@ -714,13 +740,14 @@ class InteractiveSession:
             if not keep_work_dir:
                 shutil.rmtree(work_dir, ignore_errors=True)
 
-        self.ui.print(
-            paint(
-                t("gif_saved", path=result.output, size=format_size(result.size_bytes)),
-                Colors.GREEN,
-                Colors.BOLD,
+        if result is not None:
+            self.ui.print(
+                paint(
+                    t("gif_saved", path=result.output, size=format_size(result.size_bytes)),
+                    Colors.GREEN,
+                    Colors.BOLD,
+                )
             )
-        )
         if kept is not None:
             self.ui.print(paint(t("gif_source_kept", path=kept), Colors.CYAN))
         if keep_error is not None:
@@ -730,6 +757,8 @@ class InteractiveSession:
                     Colors.YELLOW,
                 )
             )
+        if result is None:
+            return CycleOutcome.CONTINUE
         self.ui.print(f"{t('info_log')} {log_path}")
         notify_async(
             self.settings.notifications,

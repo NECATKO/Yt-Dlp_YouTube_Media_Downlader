@@ -19,6 +19,7 @@ from ..evidence import MediaIndex, locate
 from ..exceptions import ValidationError
 from ..exec import BAN_RETURN_CODE, run_capture, run_cmd_tee
 from ..gif import (
+    LONG_GIF_SECONDS,
     GifCancelledError,
     GifError,
     GifOptions,
@@ -26,6 +27,7 @@ from ..gif import (
     convert_video_to_gif,
     is_single_video_url_for_gif,
     keep_gif_source,
+    long_gif,
     parse_timestamp,
     probe_video,
     resolve_gif_output_path,
@@ -72,6 +74,7 @@ from ..yt_dlp import CommandBuilder
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ..gif import VideoInfo
     from ..models import AppPaths, UserConfig
     from ..settings import AppSettings, NotificationSettings
 
@@ -229,6 +232,13 @@ class WebJobSink:
         self._manager._emit_progress(self._job_id, plain, progress=pct)
 
 
+def _refuse_long_gif(info: VideoInfo | None, options: GifOptions) -> None:
+    """Raise ValidationError when the GIF would be long or huge: the page has no prompt."""
+    estimate = long_gif(info, options)
+    if estimate is not None:
+        raise ValidationError(t("gif_long_refused", estimate=estimate.describe()))
+
+
 def _gif_output_payload(result: GifResult) -> dict[str, Any]:
     data = result.to_dict()
     encoded = urllib.parse.quote(result.output.name)
@@ -238,10 +248,22 @@ def _gif_output_payload(result: GifResult) -> dict[str, Any]:
 
 
 class JobManager:
-    """Runs downloads and GIF conversions in background threads with SSE updates."""
+    """Runs downloads and GIF conversions in background threads with SSE updates.
+
+    Jobs of one kind run one at a time, in the order they were asked for. Side by side,
+    downloads would defeat the pacing that keeps YouTube from blocking the user, and write
+    to the same archive file. Converting a local file asks YouTube nothing and has a line
+    of its own.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        #: Notified (with _lock held) when a line moves or a job is cancelled.
+        self._line_moved = threading.Condition(self._lock)
+        #: Job ids by kind, the running one first.
+        self._lines: dict[str, list[str]] = {}
+        #: Waiting jobs that must not start because the one before them was blocked.
+        self._blocked: set[str] = set()
         self._jobs: dict[str, JobRecord] = {}
         self._order: list[str] = []
         self._subscribers: dict[str, list[queue.Queue[dict[str, Any] | None]]] = {}
@@ -253,7 +275,7 @@ class JobManager:
         body: Callable[[], None],
         notifications: NotificationSettings | None,
     ) -> None:
-        """Run ``body`` in a worker thread that always ends the job.
+        """Run ``body`` in a worker thread, when its turn comes, that always ends the job.
 
         Whatever ``body`` raises (a folder that cannot be created, a listing that
         fails in an unforeseen way), the job is marked failed instead of staying
@@ -261,15 +283,72 @@ class JobManager:
         """
 
         def run() -> None:
+            ran = False
             try:
-                body()
+                ran = self._wait_for_turn(job_id)
+                if ran:
+                    body()
             except Exception as ex:  # the job must end, whatever went wrong
                 self._fail_unfinished(job_id, ex, notifications)
+            finally:
+                self._leave_line(job_id, ran=ran)
 
         thread = threading.Thread(target=run, name=f"job-{job_id}", daemon=True)
         with self._lock:
             self._threads[job_id] = thread
+            job = self._jobs[job_id]
+            line = self._lines.setdefault(job.kind, [])
+            line.append(job_id)
+            if len(line) > 1:
+                job.status = "queued"
+                job.stage = "Waiting for the jobs before it (one runs at a time)..."
         thread.start()
+
+    def _wait_for_turn(self, job_id: str) -> bool:
+        """Block until the job is first in its line; False if it ended while waiting."""
+        with self._lock:
+            job = self._jobs[job_id]
+            line = self._lines[job.kind]
+            while line[0] != job_id and not job.cancel.is_set() and job_id not in self._blocked:
+                self._line_moved.wait()
+            blocked = job_id in self._blocked
+            if not blocked and not (job.status == "queued" and job.cancel.is_set()):
+                if job.status == "queued":
+                    job.status = "running"
+                    job.stage = "Starting..."
+                    self._broadcast_locked(
+                        job_id, {"type": "status", "status": job.status, "stage": job.stage}
+                    )
+                return True
+        if blocked:
+            self._finish_job(
+                job_id,
+                status="banned",
+                stage="Not started",
+                error=(
+                    "Not started: YouTube temporarily blocked the download before it. "
+                    "Try again later."
+                ),
+            )
+        else:
+            self._finish_job(
+                job_id,
+                status="cancelled",
+                stage="Cancelled",
+                summary=[{"kind": "warn", "text": "Cancelled before it started."}],
+            )
+        return False
+
+    def _leave_line(self, job_id: str, *, ran: bool) -> None:
+        """Let the next job run, or none of those waiting if this one was blocked."""
+        with self._lock:
+            job = self._jobs[job_id]
+            line = self._lines[job.kind]
+            line.remove(job_id)
+            self._blocked.discard(job_id)
+            if ran and job.status == "banned":
+                self._blocked.update(line)
+            self._line_moved.notify_all()
 
     def _fail_unfinished(
         self, job_id: str, ex: Exception, notifications: NotificationSettings | None
@@ -322,12 +401,14 @@ class JobManager:
                 self._broadcast_locked(
                     job_id, {"type": "status", "status": job.status, "stage": job.stage}
                 )
+            self._line_moved.notify_all()
             return True
 
     def cancel_all(self) -> None:
         with self._lock:
             for job in self._jobs.values():
                 job.cancel.set()
+            self._line_moved.notify_all()
 
     def subscribe(
         self, job_id: str
@@ -519,9 +600,17 @@ class JobManager:
         paths: AppPaths,
         display_name: str | None = None,
         notifications: NotificationSettings | None = None,
+        allow_long: bool = False,
     ) -> JobRecord:
-        """Start converting a local video file to an animated GIF."""
+        """Start converting a local video file to an animated GIF.
+
+        Raises:
+            ValidationError: The GIF would be very long or large and ``allow_long`` is off.
+        """
         options.validate()
+        info = probe_video(source)
+        if not allow_long:
+            _refuse_long_gif(info, options)
         title = display_name or source.name
         job = self._create_job("local_gif", "gif", title)
 
@@ -531,7 +620,7 @@ class JobManager:
             gifs_dir.mkdir(parents=True, exist_ok=True)
             paths.logs_dir.mkdir(parents=True, exist_ok=True)
             log_path = paths.logs_dir / f"gif_local_{now_stamp()}.log"
-            self._update_job(job.id, stage="Probing source video...", log_path=log_path)
+            self._update_job(job.id, log_path=log_path)
             self._warn_low_disk_space(job.id, gifs_dir, log_path)
 
             if not ffmpeg_available():
@@ -544,7 +633,6 @@ class JobManager:
                 )
                 return
 
-            info = probe_video(source)
             expected_dur = options.clip_duration
             if expected_dur is None and info and info.duration:
                 expected_dur = max(0.1, info.duration - (options.start_seconds or 0.0))
@@ -627,8 +715,13 @@ class JobManager:
         mp4_profile: ProfileChoice = ProfileChoice.COMPATIBILITY,
         remux_container: ContainerChoice = ContainerChoice.MKV,
         gif_options: GifOptions | None = None,
+        allow_long_gif: bool = False,
     ) -> JobRecord:
-        """Start a URL download job (Video, Audio, Archive, or URL -> GIF)."""
+        """Start a URL download job (Video, Audio, Archive, or URL -> GIF).
+
+        Raises:
+            ValidationError: The request cannot be run as asked.
+        """
         url = validate_url(raw_url)
         if mode == DownloadMode.GIF:
             if not is_single_video_url_for_gif(url):
@@ -638,6 +731,8 @@ class JobManager:
                 )
             opts = gif_options or GifOptions.from_settings(settings.gif)
             opts.validate()
+            if not allow_long_gif:
+                _refuse_long_gif(None, opts)
         else:
             opts = None
 
@@ -690,6 +785,7 @@ class JobManager:
                     job,
                     url=url,
                     options=opts,
+                    allow_long=allow_long_gif,
                     config=config,
                     paths=paths,
                     settings=settings,
@@ -716,6 +812,7 @@ class JobManager:
         *,
         url: str,
         options: GifOptions,
+        allow_long: bool,
         config: UserConfig,
         paths: AppPaths,
         settings: AppSettings,
@@ -743,7 +840,17 @@ class JobManager:
             settings=settings,
             app_dir=paths.app_dir,
         )
-        cmd = builder.build_gif_source(section=section, max_height=download_cap, use_archive=False)
+        # Without an end time the length is known only to YouTube, so yt-dlp checks it
+        # there: better than downloading an episode first and refusing it afterwards.
+        max_duration = None
+        if not allow_long and options.end_seconds is None:
+            max_duration = LONG_GIF_SECONDS + (options.start_seconds or 0.0)
+        cmd = builder.build_gif_source(
+            section=section,
+            max_height=download_cap,
+            use_archive=False,
+            max_duration=max_duration,
+        )
 
         append_log(
             log_path,
@@ -781,11 +888,15 @@ class JobManager:
                     if p.is_file() and p.suffix.lower() in _TEMP_VIDEO_EXTS
                 )
             if not downloaded:
+                # A clean exit with nothing downloaded: the length filter skipped it.
+                skipped = rc == 0 and max_duration is not None
                 self._finish_job(
                     job.id,
                     status="failed",
                     stage="Failed",
-                    error="No video file was downloaded to convert into a GIF.",
+                    error=t("gif_long_not_downloaded", seconds=LONG_GIF_SECONDS)
+                    if skipped
+                    else "No video file was downloaded to convert into a GIF.",
                     notifications=settings.notifications,
                 )
                 return
@@ -794,6 +905,8 @@ class JobManager:
             conv_opts = options.without_trim() if section else options
             output_path = resolve_gif_output_path(source_video, gifs_dir, trim_tag=options.trim_tag)
             info = probe_video(source_video)
+            if not allow_long:
+                _refuse_long_gif(info, conv_opts)
             expected_dur = options.clip_duration or (info.duration if info else None)
             sink.set_window(
                 offset=55.0,

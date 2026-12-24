@@ -12,6 +12,8 @@
     localSource: null, // { type: "upload" | "path", uploadId?, path?, filename, info }
     activeJobId: null,
     activeEventSource: null,
+    activeJobUnfinished: false, // as far as this page knows; false once its end was shown
+    missingRecords: 0, // of the last archive check, for the repair question
     modalGif: null,
     proxyUntouched: false,
     ntfyTokenUntouched: false,
@@ -300,7 +302,9 @@
     const loop = $(`#${scope}-gif-loop`).checked ? 0 : -1;
     const keepSource = scope === "url" ? $("#url-gif-keep").checked : false;
 
-    const opts = { preset, start, end, loop, keep_source: keepSource };
+    const allowLong = $(`#${scope}-gif-long`).checked;
+
+    const opts = { preset, start, end, loop, keep_source: keepSource, allow_long: allowLong };
     if (preset === "custom") {
       opts.fps = Number($(`#${scope}-gif-fps`).value) || 15;
       const wVal = $(`#${scope}-gif-width`).value.trim();
@@ -516,18 +520,21 @@
     return `<span class="${cls}">${escapeHtml(line)}</span>\n`;
   }
 
+  function renderStatusBadge(status) {
+    const badge = $("#job-status-badge");
+    badge.textContent = status;
+    badge.className = `status-badge ${status}`;
+  }
+
   function renderJob(job) {
     $("#active-job-empty").hidden = true;
     $("#active-job-box").hidden = false;
-
-    const badge = $("#job-status-badge");
-    badge.textContent = job.status;
-    badge.className = `status-badge ${job.status}`;
+    renderStatusBadge(job.status);
 
     $("#job-stage").textContent = job.stage || "";
     $("#job-title").textContent = job.title || "";
 
-    const running = job.status === "running" || job.status === "queued";
+    const running = isLive(job);
     $("#cancel-job-btn").hidden = !running;
 
     const fill = $("#job-progress-fill");
@@ -597,12 +604,18 @@
     }
   }
 
+  function isLive(job) {
+    return job.status === "running" || job.status === "queued";
+  }
+
   function watchJob(jobId) {
     if (state.activeEventSource) {
       state.activeEventSource.close();
       state.activeEventSource = null;
     }
+    const resumed = state.activeJobId === jobId && state.activeJobUnfinished;
     state.activeJobId = jobId;
+    state.activeJobUnfinished = true;
 
     const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
     state.activeEventSource = es;
@@ -617,6 +630,16 @@
 
       if (msg.type === "snapshot") {
         renderJob(msg.job);
+        if (!isLive(msg.job)) {
+          es.close();
+          state.activeEventSource = null;
+          state.activeJobUnfinished = false;
+          if (resumed) {
+            // It ended while this page was not connected.
+            loadJobsHistory();
+            loadGallery();
+          }
+        }
       } else if (msg.type === "log") {
         const logEl = $("#job-logs");
         logEl.insertAdjacentHTML("beforeend", renderLogLine(msg.line));
@@ -637,6 +660,7 @@
           $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
         }
       } else if (msg.type === "status") {
+        if (msg.status) renderStatusBadge(msg.status);
         if (msg.stage) $("#job-stage").textContent = msg.stage;
         if (msg.progress !== null && msg.progress !== undefined) {
           const fill = $("#job-progress-fill");
@@ -647,6 +671,7 @@
       } else if (msg.type === "done") {
         es.close();
         state.activeEventSource = null;
+        state.activeJobUnfinished = false;
         renderJob(msg.job);
         loadJobsHistory();
         loadGallery();
@@ -655,13 +680,43 @@
 
     es.onerror = () => {
       es.close();
+      if (state.activeEventSource !== es) return;
       state.activeEventSource = null;
+      $("#job-stage").textContent = "Connection lost, reconnecting...";
+      // Soon, and then with the regular poll until the server answers.
+      setTimeout(loadJobsHistory, 1000);
     };
+  }
+
+  // Connect to the job this page should be showing, unless it already is.
+  function followJobs(jobs) {
+    if (state.activeEventSource) return;
+    if (state.activeJobUnfinished) {
+      if (jobs.some((j) => j.id === state.activeJobId)) {
+        watchJob(state.activeJobId);
+        return;
+      }
+      state.activeJobUnfinished = false;
+      $("#cancel-job-btn").hidden = true;
+      $("#job-stage").textContent = "The server no longer has this job (it was restarted).";
+    }
+    // Auto-attach to a running job (super handy when opening from a phone to monitor the PC).
+    const liveJob = jobs.find((j) => j.status === "running") || jobs.find(isLive);
+    if (liveJob && state.activeJobId !== liveJob.id) watchJob(liveJob.id);
+  }
+
+  // Back from sleep, another app or no network. A connection from before may be dead
+  // without the browser knowing, so it is replaced; the server sends the current state.
+  function reconnect() {
+    if (document.hidden) return;
+    if (state.activeEventSource && state.activeJobUnfinished) watchJob(state.activeJobId);
+    else loadJobsHistory();
   }
 
   async function loadJobsHistory() {
     try {
       const { jobs } = await api("/api/jobs");
+      followJobs(jobs);
       const list = $("#job-history");
       if (!jobs.length) {
         list.innerHTML = `<div class="muted small">No jobs yet in this session.</div>`;
@@ -679,11 +734,6 @@
       list.querySelectorAll(".history-item").forEach((el) => {
         el.addEventListener("click", () => watchJob(el.dataset.jobId));
       });
-      // Auto-attach to a running job (super handy when opening from a phone to monitor the PC).
-      const liveJob = jobs.find((j) => j.status === "running" || j.status === "queued");
-      if (liveJob && !state.activeEventSource && state.activeJobId !== liveJob.id) {
-        watchJob(liveJob.id);
-      }
     } catch {
       // ignore
     }
@@ -946,14 +996,19 @@
           $("#audit-repair-btn").hidden = true;
           return;
         }
-        const anyMissing = archives.some((a) => a.missing > 0);
-        $("#audit-repair-btn").hidden = !anyMissing;
+        state.missingRecords = archives.reduce((sum, a) => sum + a.missing, 0);
+        $("#audit-repair-btn").hidden = !state.missingRecords;
         box.innerHTML = archives
           .map(
             (a) => `
             <div class="audit-row">
               <strong>${escapeHtml(a.name)}</strong>
               <span>${a.present} present · <strong>${a.missing} missing</strong> · ${a.unverified} unverified (${a.total} total)</span>
+              ${
+                a.unavailable
+                  ? `<span class="muted small">${a.unavailable} cannot be checked: the download folder is missing or empty. If its drive is not connected, connect it and check again.</span>`
+                  : ""
+              }
             </div>`
           )
           .join("");
@@ -963,7 +1018,11 @@
     });
 
     $("#audit-repair-btn").addEventListener("click", async () => {
-      if (!confirm("Remove records for missing files so they can be downloaded again? A backup is created first.")) {
+      if (
+        !confirm(
+          `Remove the ${state.missingRecords} record(s) of missing files so they can be downloaded again? A backup is created first.`
+        )
+      ) {
         return;
       }
       try {
@@ -1072,6 +1131,8 @@
         loadJobsHistory();
       }
     }, 6000);
+    document.addEventListener("visibilitychange", reconnect);
+    window.addEventListener("online", reconnect);
   }
 
   document.addEventListener("DOMContentLoaded", init);

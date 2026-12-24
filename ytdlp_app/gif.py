@@ -20,7 +20,9 @@ from typing import TYPE_CHECKING, Any, Final
 
 from .exceptions import ValidationError, YtDlpWrapperError
 from .exec import run_capture, run_cmd_tee
+from .i18n import t
 from .playlist import is_playlist_url, video_id_from_url
+from .preflight import format_size
 from .settings import GIF_DITHERS, GifSettings
 from .system import ffmpeg_available
 
@@ -42,6 +44,15 @@ MAX_WIDTH: Final = 1920
 #: Minimum and maximum palette colors.
 MIN_COLORS: Final = 2
 MAX_COLORS: Final = 256
+
+#: A GIF beyond either limit is only made when the user says so. GIF is meant for a few
+#: seconds: with a blank end time a whole episode became a file of 3.4 GiB.
+LONG_GIF_SECONDS: Final = 60
+LARGE_GIF_BYTES: Final = 200 * 1024**2
+
+#: Bytes per pixel and frame, taken from that file (41,854 frames of 720x405). Real GIFs
+#: differ by several times either way: this only tells megabytes from gigabytes.
+_GIF_BYTES_PER_PIXEL: Final = 0.3
 
 #: Common local video file extensions accepted for direct GIF conversion.
 VIDEO_EXTENSIONS: Final[frozenset[str]] = frozenset(
@@ -428,6 +439,53 @@ class GifOptions:
         return ", ".join(parts)
 
 
+@dataclass(frozen=True, slots=True)
+class GifEstimate:
+    """How long a GIF would be and, when the frame size is known, roughly how big."""
+
+    duration: float
+    size_bytes: int | None = None
+
+    def describe(self) -> str:
+        """``34:52 long, roughly 3.4 GB``."""
+        text = t("gif_estimate_length", length=format_timestamp(self.duration))
+        if self.size_bytes is None:
+            return text
+        return t("gif_estimate_size", length=text, size=format_size(self.size_bytes))
+
+
+def estimate_gif(info: VideoInfo | None, options: GifOptions) -> GifEstimate | None:
+    """Estimate the GIF ``options`` would make of a video; None when its length is unknown.
+
+    ``info`` is None for a video that is not downloaded yet: an end time in the options
+    still tells the length.
+    """
+    total = info.duration if info is not None else None
+    end = options.end_seconds
+    if total is not None:
+        end = min(end, total) if end is not None else total
+    if end is None:
+        return None
+    duration = max(0.0, end - (options.start_seconds or 0.0))
+    if info is None or not info.width or not info.height:
+        return GifEstimate(duration)
+    width = min(options.width or info.width, info.width)
+    height = info.height * width / info.width
+    # Frames ffmpeg repeats to reach a higher rate than the video's cost next to nothing.
+    fps = min(options.fps, info.fps or options.fps)
+    return GifEstimate(duration, int(duration * fps * width * height * _GIF_BYTES_PER_PIXEL))
+
+
+def long_gif(info: VideoInfo | None, options: GifOptions) -> GifEstimate | None:
+    """The estimate of a GIF that needs the user's yes first, or None for an ordinary one."""
+    estimate = estimate_gif(info, options)
+    if estimate is None:
+        return None
+    if estimate.duration > LONG_GIF_SECONDS or (estimate.size_bytes or 0) > LARGE_GIF_BYTES:
+        return estimate
+    return None
+
+
 _WIN_DRIVE_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
 
 
@@ -798,6 +856,8 @@ def convert_video_to_gif(
 
 
 __all__ = [
+    "LARGE_GIF_BYTES",
+    "LONG_GIF_SECONDS",
     "MAX_COLORS",
     "MAX_FPS",
     "MAX_WIDTH",
@@ -808,6 +868,7 @@ __all__ = [
     "VIDEO_EXTENSIONS",
     "GifCancelledError",
     "GifError",
+    "GifEstimate",
     "GifOptions",
     "GifPreset",
     "GifResult",
@@ -817,7 +878,9 @@ __all__ = [
     "build_palette_cmd",
     "clean_local_path",
     "convert_video_to_gif",
+    "estimate_gif",
     "format_timestamp",
+    "long_gif",
     "looks_like_local_video",
     "parse_timestamp",
     "probe_video",

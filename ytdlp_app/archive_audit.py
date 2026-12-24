@@ -12,7 +12,8 @@ the id in its name or its folder's (``... [id]``), and when even that finds noth
 *cannot be checked*, never *missing*: a file called after its title cannot be matched to an
 id, and nothing is repaired on a guess. Only a finished media file of the archive's mode is
 evidence: a leftover folder, info JSON, thumbnail, ``.part`` file or another mode's file of
-the same video is not (see evidence.py).
+the same video is not (see evidence.py). A file is called missing only while the folder it was
+saved in can be seen: with the drive unplugged every file is out of sight, and none is gone.
 
 Everything here that changes a file is opt-in: reports and previews write nothing, applying
 needs an explicit request, and the archive is copied to ``archives/backups/`` first.
@@ -71,11 +72,14 @@ class ArchiveReport:
         findings: One per record, in file order (duplicates counted once).
         unarchived: Ids with a manifest entry whose file exists but that the archive
             does not list (an interrupted run, or a hand-edited archive).
+        unavailable: How many of the unverified records name a file whose download folder
+            is missing or empty (an unplugged drive), so nothing can be said about it.
     """
 
     archive: Path
     findings: tuple[Finding, ...]
     unarchived: tuple[str, ...] = ()
+    unavailable: int = 0
 
     def _count(self, status: FindingStatus) -> int:
         return sum(1 for f in self.findings if f.status is status)
@@ -105,11 +109,14 @@ class RepairPlan:
         archive: The archive file.
         remove: Record ids that would be removed (so the next run downloads them again).
         unknown: Requested ids the archive does not hold.
+        unavailable: Records left alone because their folder cannot be seen
+            (see ArchiveReport).
     """
 
     archive: Path
     remove: tuple[str, ...]
     unknown: tuple[str, ...] = ()
+    unavailable: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,13 +151,22 @@ def audit_archive(
     mode = mode_of_archive(archive)
 
     findings: list[Finding] = []
+    unavailable = 0
     for ident in ids:
         evidence = locate(ident, manifest.get(ident), mode=mode, index=media)
-        findings.append(Finding(ident, evidence.status, evidence.path))
+        status = evidence.status
+        if (
+            status is EvidenceStatus.MISSING
+            and evidence.path is not None
+            and not media.storage_present(evidence.path)
+        ):
+            status = EvidenceStatus.UNVERIFIED
+            unavailable += 1
+        findings.append(Finding(ident, status, evidence.path))
 
     known = set(ids)
     unarchived = tuple(i for i, p in manifest.items() if i not in known and is_media_file(p, mode))
-    return ArchiveReport(archive, tuple(findings), unarchived)
+    return ArchiveReport(archive, tuple(findings), unarchived, unavailable)
 
 
 def find_archives(archives_dir: Path) -> list[Path]:
@@ -175,7 +191,7 @@ def plan_repair(report: ArchiveReport) -> RepairPlan:
 
     Records that merely cannot be checked are never included: they may well be fine.
     """
-    return RepairPlan(report.archive, report.missing_ids)
+    return RepairPlan(report.archive, report.missing_ids, unavailable=report.unavailable)
 
 
 def plan_forget(archive: Path, ids: Iterable[str]) -> RepairPlan:
@@ -258,7 +274,9 @@ def print_report(reports: Sequence[ArchiveReport], out: UI | None = None) -> Non
             say(paint(t("audit_missing_list", ids=_listed(report.missing_ids)), Colors.YELLOW))
         if report.unarchived:
             say(t("audit_unarchived", ids=_listed(report.unarchived)))
-    if any(r.unverified for r in reports):
+        if report.unavailable:
+            say(paint(t("audit_unavailable", count=report.unavailable), Colors.YELLOW))
+    if any(r.unverified > r.unavailable for r in reports):
         say(paint(t("audit_unverified_note"), Colors.WHITE))
     if any(r.missing for r in reports):
         say(paint(t("audit_repair_hint"), Colors.CYAN))
@@ -284,6 +302,10 @@ def print_plan(plans: Sequence[RepairPlan], out: UI | None = None, *, preview: b
             )
         if plan.unknown:
             say(paint(t("audit_unknown_ids", ids=_listed(plan.unknown)), Colors.YELLOW))
+    for plan in plans:
+        if plan.unavailable:
+            say(plan.archive.name)
+            say(paint(t("audit_unavailable", count=plan.unavailable), Colors.YELLOW))
 
 
 # -- command line --------------------------------------------------------------

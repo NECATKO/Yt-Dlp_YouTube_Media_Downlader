@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **A reverse proxy on the same machine no longer skips the PIN.** With `--lan` on, every connection from loopback was trusted, also one that `tailscale serve`, nginx or a tunnel makes for somebody else: the PIN and the session token could be read without knowing the PIN. A request now counts as local only if it also addresses `127.0.0.1`/`localhost` and carries no proxy header; anything else needs the PIN and gets the limits of a remote client.
+
+### Fixed
+- **Archive repair with the drive unplugged planned to remove every record.** A file is now called missing only while its download folder exists and holds some file; otherwise the record is reported as *cannot be checked*, with the reason, and left alone. The Web GUI's repair question says how many records it would remove.
+- **A blank end time could turn a whole episode into a GIF of several gigabytes.** A GIF longer than 60 seconds, or estimated above 200 MB, now has to be confirmed: the console asks, the Web GUI needs *Allow a long GIF*. From a URL without an end time, the Web GUI has yt-dlp skip a longer video before downloading it. API clients pass `gif.allow_long: true`.
+- **The live job panel froze after a dropped connection** (a phone that slept, lost Wi-Fi). It reconnects to the same job, shows the end of one that finished meanwhile, and says so when a restarted server no longer has it.
+- **Stopping the Web GUI with SIGTERM or by closing the terminal (SIGHUP) left ffmpeg/yt-dlp running and the uploads on disk** (Linux). It now stops its jobs and cleans up first, as for Ctrl+C.
+
+### Changed
+- **Web GUI downloads run one at a time**, in the order they were started; the others show as *queued* and can be cancelled. Side by side they defeated the waits that keep YouTube from blocking you. When YouTube blocks one that watches for it (archive and GIF mode), those waiting are not started. Converting local files has a queue of its own.
+
 ## [0.5.0] - 2026-12-08
 
 The first release since 0.3.1: it also carries everything listed under 0.4.0, which was never published.

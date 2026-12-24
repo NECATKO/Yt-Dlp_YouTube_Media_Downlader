@@ -1,3 +1,12 @@
+# Durum — 24 Aralık 2026
+
+Derin incelemenin ilk altı bulgusu düzeltildi (ayrıntı: `CHANGELOG.md` → `[Unreleased]`): disk takılı değilken arşiv onarımı, vekil sunucu arkasında PIN'in atlanması, uzun GIF onayı, kopan canlı bağlantı, web iş kuyruğu, SIGTERM/SIGHUP temizliği.
+
+- [ ] İncelemeden kalan orta öncelikliler: GUI açıkken verilen `--lan`'ın yok sayılması, silinmiş/özel videolu playlist'in hep "başarısız" görünmesi, geçersiz ayarın eskisini silmesi, uzak istemcinin ntfy sunucusunu ve indirme klasörünü değiştirebilmesi, video/ses playlist'inde ban koruması, GIF izinleri (0600), 720p seçeneği
+- [ ] `kill -9` veya elektrik kesintisinde `cache/web_uploads` yine kalır
+
+---
+
 # Durum — 8 Aralık 2026
 
 24 Kasım'da commit'lenmeden kalan iş `feat/web-gui` dalına alındı. Ayrıntı: `CHANGELOG.md` → `[Unreleased]` → *Added — Web GUI, GIF, notifications*.

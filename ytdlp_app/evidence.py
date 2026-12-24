@@ -7,7 +7,9 @@ on disk long after the video itself is gone. Only a finished media file of the k
 mode produces counts here.
 
 The archive check (archive_audit) and the run outcome (outcome.evaluate) both ask locate(),
-so they cannot disagree about the same file.
+so they cannot disagree about the same file. The archive check asks one question more before
+it calls a file gone, because its repair forgets the record: whether the folder can be seen at
+all (MediaIndex.storage_present). An unplugged drive hides files, it does not delete them.
 """
 
 from __future__ import annotations
@@ -133,7 +135,9 @@ class MediaIndex:
     """
 
     def __init__(self, roots: Iterable[Path]) -> None:
-        self._roots = [r for r in roots if r.is_dir()]
+        self._roots = [Path(os.path.abspath(r)) for r in roots]  # noqa: PTH100 (no resolve)
+        # The roots that hold at least one file of any kind (known after _build).
+        self._stocked: set[Path] = set()
         self._files: dict[str, list[Path]] | None = None
         # Files whose id comes from an archive mode item folder ("<date> - <title> [<id>]").
         self._archive_items: set[Path] = set()
@@ -143,6 +147,8 @@ class MediaIndex:
         for root in self._roots:
             for folder, dirs, files in os.walk(root):
                 dirs.sort()
+                if files:
+                    self._stocked.add(root)
                 folder_name = Path(folder).name
                 for name in sorted(files):
                     if not _is_media_name(name, None):
@@ -162,14 +168,37 @@ class MediaIndex:
         archived copy would keep a deleted video mode file looking present: a file
         in an archive item folder counts for archive mode only (and for no mode).
         """
-        if self._files is None:
-            self._files = self._build()
         return tuple(
             p
-            for p in self._files.get(ident, ())
+            for p in self._found().get(ident, ())
             if _is_media_name(p.name, mode)
             and (mode in (None, DownloadMode.ARCHIVE) or p not in self._archive_items)
         )
+
+    def _found(self) -> dict[str, list[Path]]:
+        if self._files is None:
+            self._files = self._build()
+        return self._files
+
+    def storage_present(self, recorded: Path) -> bool:
+        """Whether the place ``recorded`` was saved in can be seen, so its absence means something.
+
+        On a drive that is unplugged or not mounted every file looks deleted. The download
+        folder is then missing, or there but empty: a mount point stays behind, and the app
+        creates its folders when it starts. So the folder must exist and hold some file. A
+        path outside the download folders (they were changed since) is judged by the folder
+        it was in, the only part of that library still known.
+        """
+        full = Path(os.path.abspath(recorded))  # noqa: PTH100 (no resolve)
+        holders = [r for r in self._roots if full.is_relative_to(r)]
+        if holders:
+            root = max(holders, key=lambda r: len(r.parts))
+            self._found()
+            return root in self._stocked and root.is_dir()
+        try:
+            return any(full.parent.iterdir())
+        except OSError:
+            return False
 
 
 def locate(

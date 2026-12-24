@@ -304,6 +304,59 @@ class TestPhoneAuthAndEndpoints:
         stale_code, _, _ = _http(f"{base_url}/api/status", headers={"Cookie": cookie_pair})
         assert stale_code == 401
 
+    @pytest.mark.parametrize(
+        "proxy_headers",
+        [
+            {"Host": "pc.tail1234.ts.net"},  # tailscale serve keeps the public name
+            {"Host": "192.168.1.9:8765"},
+            {"X-Forwarded-For": "100.127.50.99"},  # nginx & co. rewrite Host to the upstream
+            {"X-Real-IP": "203.0.113.7"},
+            {"Forwarded": "for=203.0.113.7"},
+            {"Tailscale-User-Login": "someone@example.com"},
+        ],
+    )
+    def test_a_proxy_on_this_machine_does_not_skip_the_pin(
+        self, lan_server, tmp_path: Path, proxy_headers: dict[str, str]
+    ) -> None:
+        """The proxy connects from loopback, but whoever is behind it does not."""
+        base_url, state = lan_server
+
+        assert _http(f"{base_url}/api/phone", headers=proxy_headers)[0] == 401
+        _, _, page = _http(f"{base_url}/", headers=proxy_headers)
+        assert b"Enter the 6-digit PIN" in page
+        assert state.session_token.encode() not in page
+
+        # With the PIN it works, under the rules of a remote client.
+        code, hdrs, _ = _http(
+            f"{base_url}/api/auth/pin",
+            method="POST",
+            headers=proxy_headers,
+            json_body={"pin": "654321"},
+        )
+        assert code == 200
+        signed_in = {
+            **proxy_headers,
+            "Cookie": hdrs["Set-Cookie"].split(";", 1)[0],
+            "X-Session-Token": state.session_token,
+        }
+        assert _http(f"{base_url}/api/status", headers=signed_in)[0] == 200
+        video = tmp_path / "clip.mp4"
+        video.write_bytes(b"x")
+        probe_code, _, _ = _http(
+            f"{base_url}/api/probe",
+            method="POST",
+            headers=signed_in,
+            json_body={"path": str(video)},
+        )
+        assert probe_code == 403
+
+    @pytest.mark.parametrize("name", ["127.0.0.1", "localhost", "[::1]"])
+    def test_the_browser_on_this_machine_needs_no_pin(self, lan_server, name: str) -> None:
+        base_url, state = lan_server
+        host = {"Host": f"{name}:{state.bound_port}"}
+
+        assert _http(f"{base_url}/api/phone", headers=host)[0] == 200
+
     def test_pin_rate_limiting_blocks_brute_force(self, monkeypatch, lan_server) -> None:
         base_url, state = lan_server
         monkeypatch.setattr(
