@@ -47,6 +47,7 @@ from ..playlist import (
     get_playlist_id,
     is_channel_url,
     is_playlist_url,
+    is_whole_list_url,
     read_archive_ids,
     video_id_from_url,
 )
@@ -58,6 +59,7 @@ from ..preflight import (
     guarded_listing,
 )
 from ..redact import redact_secrets, register_proxy
+from ..run_notes import read_run_notes
 from ..system import (
     MIN_YTDLP_VERSION,
     deno_available,
@@ -86,6 +88,24 @@ _MAX_JOB_LOGS = 500
 
 #: Matches yt-dlp progress percentages such as "[download]  42.5% of ...".
 _YTDLP_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+
+#: Which item of a playlist yt-dlp is at. A channel nests one playlist per tab.
+_YTDLP_ITEM_RE = re.compile(r"^\[download\] Downloading item (\d+) of (\d+)$")
+_YTDLP_LIST_START = "[download] Downloading playlist: "
+_YTDLP_LIST_END = "[download] Finished downloading playlist: "
+
+#: The formats of an item, each a file of its own: "Downloading 1 format(s): 299+140".
+_YTDLP_FORMATS_RE = re.compile(r"^\[info\] .*: Downloading \d+ format\(s\): (\S+)")
+_YTDLP_FILE_RE = re.compile(
+    r"^\[download\] (?:Destination: (?P<new>.+)|.+ has already been downloaded$)"
+)
+_SUBTITLE_EXTS = frozenset({".vtt", ".srt", ".ttml", ".ass", ".json3", ".srv1", ".srv2", ".srv3"})
+
+#: Share of an item's progress given to its first file (the video); the sound is far smaller.
+_FIRST_FILE_SHARE = 0.85
+
+_YTDLP_SPEED_RE = re.compile(r" at\s+(\d\S*/s)")
+_YTDLP_ETA_RE = re.compile(r" ETA\s+(\d[\d:]*)")
 
 #: Matches ffmpeg progress timestamp "time=00:01:23.45".
 _FFMPEG_TIME_RE = re.compile(r"time=(\d+:\d{2}:\d{2}(?:\.\d+)?)")
@@ -116,6 +136,8 @@ class JobRecord:
     status: str = "running"
     stage: str = "Starting..."
     progress: float | None = None
+    #: What stands beside the stage: the playlist item, the speed and the time left.
+    detail: str = ""
     created_at: str = field(default_factory=_iso_now)
     finished_at: str | None = None
     logs: list[str] = field(default_factory=list)
@@ -135,6 +157,7 @@ class JobRecord:
             "status": self.status,
             "stage": self.stage,
             "progress": round(self.progress, 1) if self.progress is not None else None,
+            "detail": self.detail,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "summary": list(self.summary),
@@ -166,6 +189,57 @@ class WebJobSink:
         self.expected_duration = expected_duration
         # The window set by the job; the two ffmpeg GIF passes each take a slice of it.
         self._window = (progress_offset, progress_span)
+        # Where yt-dlp is: [item, items] of each playlist it is in, the outermost first, and
+        # the file of the current item. Its percentages start again at 0 for every file.
+        self._lists: list[list[int]] = []
+        self._files = 1
+        self._file = -1
+        self._side_file = False
+
+    def _download_position(self, fraction: float) -> float:
+        """Overall progress when ``fraction`` of the current file is done."""
+        file = max(self._file, 0)
+        if self._files > 1:
+            rest = (1.0 - _FIRST_FILE_SHARE) / (self._files - 1)
+            start = 0.0 if file == 0 else _FIRST_FILE_SHARE + (file - 1) * rest
+            fraction = start + fraction * (_FIRST_FILE_SHARE if file == 0 else rest)
+        for item, items in reversed(self._lists):
+            if items:
+                fraction = (item - 1 + fraction) / items
+        return self.progress_offset + min(fraction, 1.0) * self.progress_span
+
+    def _follow_download(self, line: str) -> float | None:
+        """Keep track of the item and file yt-dlp is at; the progress where that moves it."""
+        if line.startswith(_YTDLP_LIST_START):
+            self._lists.append([0, 0])
+        elif line.startswith(_YTDLP_LIST_END):
+            if self._lists:
+                self._lists.pop()
+        elif match := _YTDLP_ITEM_RE.match(line):
+            if not self._lists:
+                self._lists.append([0, 0])
+            self._lists[-1] = [int(match[1]), int(match[2])]
+            self._files, self._file, self._side_file = 1, -1, False
+            return self._download_position(0.0)
+        elif match := _YTDLP_FORMATS_RE.match(line):
+            self._files, self._file, self._side_file = match[1].count("+") + 1, -1, False
+        elif match := _YTDLP_FILE_RE.match(line):
+            self._side_file = Path(match["new"] or "").suffix.lower() in _SUBTITLE_EXTS
+            if not self._side_file:
+                self._file = min(self._file + 1, self._files - 1)
+        return None
+
+    def _detail(self, line: str) -> str:
+        parts = []
+        item, items = self._lists[-1] if self._lists else (0, 0)
+        if items > 1:
+            parts.append(f"Item {item} of {items}")
+        if _YTDLP_PCT_RE.search(line):
+            if speed := _YTDLP_SPEED_RE.search(line):
+                parts.append(speed[1])
+            if eta := _YTDLP_ETA_RE.search(line):
+                parts.append(f"ETA {eta[1]}")
+        return " · ".join(parts)
 
     def set_window(
         self,
@@ -200,8 +274,12 @@ class WebJobSink:
 
         match_pct = _YTDLP_PCT_RE.search(plain)
         if match_pct:
-            raw = min(max(float(match_pct.group(1)), 0.0), 100.0)
-            return self.progress_offset + (raw / 100.0) * self.progress_span
+            if self._side_file:
+                return None
+            return self._download_position(min(float(match_pct.group(1)) / 100.0, 1.0))
+        moved = self._follow_download(plain)
+        if moved is not None:
+            return moved
 
         if self.expected_duration and self.expected_duration > 0:
             match_time = _FFMPEG_TIME_RE.search(plain)
@@ -222,14 +300,14 @@ class WebJobSink:
             if not line:
                 continue
             pct = self._parse_progress(line)
-            self._manager._append_log(self._job_id, line, progress=pct)
+            self._manager._append_log(self._job_id, line, progress=pct, detail=self._detail(line))
 
     def progress(self, line: str) -> None:
         plain = redact_secrets(strip_ansi(line)).strip()
         if not plain:
             return
         pct = self._parse_progress(plain)
-        self._manager._emit_progress(self._job_id, plain, progress=pct)
+        self._manager._emit_progress(self._job_id, plain, progress=pct, detail=self._detail(plain))
 
 
 def _refuse_long_gif(info: VideoInfo | None, options: GifOptions) -> None:
@@ -453,7 +531,9 @@ class JobManager:
                         with contextlib.suppress(queue.Empty):
                             q.get_nowait()
 
-    def _append_log(self, job_id: str, line: str, *, progress: float | None = None) -> None:
+    def _append_log(
+        self, job_id: str, line: str, *, progress: float | None = None, detail: str = ""
+    ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
@@ -463,28 +543,34 @@ class JobManager:
                 del job.logs[: len(job.logs) - _MAX_JOB_LOGS]
             if progress is not None:
                 job.progress = max(job.progress or 0.0, min(progress, 99.5))
+            job.detail = detail
             self._broadcast_locked(
                 job_id,
                 {
                     "type": "log",
                     "line": line,
+                    "detail": detail,
                     "progress": round(job.progress, 1) if job.progress is not None else None,
                     "stage": job.stage,
                 },
             )
 
-    def _emit_progress(self, job_id: str, line: str, *, progress: float | None = None) -> None:
+    def _emit_progress(
+        self, job_id: str, line: str, *, progress: float | None = None, detail: str = ""
+    ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return
             if progress is not None:
                 job.progress = max(job.progress or 0.0, min(progress, 99.5))
+            job.detail = detail
             self._broadcast_locked(
                 job_id,
                 {
                     "type": "progress",
                     "line": line,
+                    "detail": detail,
                     "progress": round(job.progress, 1) if job.progress is not None else None,
                     "stage": job.stage,
                 },
@@ -548,6 +634,7 @@ class JobManager:
                 return
             job.status = status
             job.stage = stage
+            job.detail = ""
             job.finished_at = _iso_now()
             if status == "completed":
                 job.progress = 100.0
@@ -735,6 +822,9 @@ class JobManager:
                 _refuse_long_gif(None, opts)
         else:
             opts = None
+            channel_archive = mode == DownloadMode.ARCHIVE and is_channel_url(url)
+            if is_whole_list_url(url) and not playlist_all and not channel_archive:
+                raise ValidationError(t("playlist_refused"))
 
         job = self._create_job("download", str(mode), url)
 
@@ -1108,7 +1198,6 @@ class JobManager:
 
         if mode == DownloadMode.ARCHIVE:
             cmd = cmd_builder.build_archive()
-            stop_on_ban = True
         elif mode == DownloadMode.VIDEO:
             if mp4_profile == ProfileChoice.COMPATIBILITY:
                 cmd = cmd_builder.build_mp4_compatibility()
@@ -1116,16 +1205,21 @@ class JobManager:
                 cmd = cmd_builder.build_mp4_quality_mkv()
             else:
                 cmd = cmd_builder.build_mp4_quality_remux()
-            stop_on_ban = False
         else:
             cmd = cmd_builder.build_mp3()
-            stop_on_ban = False
 
         archive_before = read_archive_ids(targets.archive_path)
         sink = WebJobSink(self, job.id, progress_offset=0.0, progress_span=100.0)
         self._update_job(job.id, stage=f"Downloading ({mode})...")
 
-        rc = run_cmd_tee(cmd, log_path, stop_on_ban=stop_on_ban, sink=sink, cancel=job.cancel)
+        rc = run_cmd_tee(
+            cmd,
+            log_path,
+            stop_on_ban=True,
+            ban_side_files=mode == DownloadMode.ARCHIVE,
+            sink=sink,
+            cancel=job.cancel,
+        )
         report = StageReport(
             (rc,),
             banned=rc == BAN_RETURN_CODE,
@@ -1150,6 +1244,7 @@ class JobManager:
             banned=report.banned,
             cancelled=report.cancelled,
             locate=lambda ident, path: locate(ident, path, mode=mode, index=media).status,
+            notes=read_run_notes(log_path, entries, single=not is_playlist),
         )
         summary = [{"kind": kind, "text": text} for kind, text in describe(outcome)]
         status_map = {

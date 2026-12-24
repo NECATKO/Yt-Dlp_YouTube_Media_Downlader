@@ -31,16 +31,25 @@ ARCHIVE_CONTENT_ARGS = [
     "--write-thumbnail",
     "--write-subs",
     "--write-auto-subs",
+    # Every track but the chat replay is offered to OriginalSubsOnly, which keeps English
+    # and the video's own language and drops the rest before anything is requested.
     "--sub-langs",
-    "en.*",
+    "all,-live_chat",
     "--convert-subs",
     "srt",
     "--embed-metadata",
     "--embed-chapters",
 ]
 
+#: Leaves out a stream that is live, announced, or over but still being processed. yt-dlp
+#: would record it from the current moment on and enter it in the download archive as done,
+#: so the whole video would never be fetched. run_notes.py reads the skips from the log.
+NOT_READY_FILTER = " & ".join(
+    f"live_status!=?{status}" for status in ("is_live", "is_upcoming", "post_live")
+)
+
 #: Holds the yt-dlp plugins the app ships (see each plugin's docstring):
-#: OriginalSubsOnly drops YouTube's machine-translated subtitles (archive mode),
+#: OriginalSubsOnly picks the subtitle languages archive mode keeps, without translations,
 #: Mp4Compat guarantees the compatibility profile's H.264 + AAC in MP4, and
 #: DownloadLedger records where each finished item was written, and ArchiveComplete
 #: (archive mode) refuses an item whose subtitles or thumbnail could not be saved.
@@ -238,6 +247,8 @@ class CommandBuilder:
             *selection[1:],
             *self.stability_args,
             *self.build_post_args(mode),
+            # A single live video is recorded, as asked; a list waits for the stream to end.
+            *(["--match-filters", NOT_READY_FILTER] if self.is_playlist else []),
             *plugin_dirs_args(),
             *(extra or []),
             *ledger_args(self.manifest_path, self.app_dir),
@@ -308,6 +319,8 @@ class CommandBuilder:
             *self.network.download_args(),
             "-f",
             video_format(self._cap(self.settings.archive.max_height)),
+            "--match-filters",
+            NOT_READY_FILTER,
             *ARCHIVE_CONTENT_ARGS,
             *original_subs_args(),
             *archive_complete_args(),

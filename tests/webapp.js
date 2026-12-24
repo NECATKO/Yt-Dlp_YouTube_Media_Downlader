@@ -170,6 +170,17 @@ const scenarios = {
     last().send({ type: "status", status: "running", stage: "Starting..." });
     report({ badge: element("#job-status-badge").textContent });
   },
+  // Speed, time left and the item stand beside the stage, and go when they are over.
+  async detail() {
+    await boot([job("a", "running")]);
+    const stage = "Downloading (mp4)...";
+    last().send({ type: "snapshot", job: job("a", "running", { stage }) });
+    last().send({ type: "progress", stage, progress: 35, detail: "Item 7 of 20 · ETA 01:10" });
+    const live = element("#job-stage").textContent;
+    last().send({ type: "log", line: "[Merger]", stage, progress: 35, detail: "" });
+    const after = element("#job-stage").textContent;
+    report({ live, after, percent: element("#job-progress-pct").textContent });
+  },
 };
 
 scenarios[process.argv[3]]().catch((err) => {

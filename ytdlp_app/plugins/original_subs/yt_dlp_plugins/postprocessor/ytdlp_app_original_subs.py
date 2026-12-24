@@ -1,4 +1,9 @@
-"""yt-dlp plugin that keeps only subtitles that exist on YouTube itself.
+"""yt-dlp plugin that picks the subtitles archive mode keeps.
+
+These are the English ones and those in the video's own language, uploaded or automatic,
+as long as they exist on YouTube itself. yt-dlp cannot be asked for "the video's own
+language", so archive mode requests every track and this plugin drops the others before
+anything is downloaded.
 
 YouTube offers every auto-generated subtitle machine-translated into dozens of
 languages. yt-dlp lists those translations under the plain language code, so
@@ -43,8 +48,26 @@ def is_orig_copy(lang: str, requested: dict[str, dict[str, Any]]) -> bool:
     return plain is not None and plain.get("url") == requested[lang].get("url")
 
 
+def _base(lang: str) -> str:
+    """The language without its region or variant: "pt" of "pt-BR"."""
+    return lang.split("-", 1)[0].lower()
+
+
+def unwanted_languages(info: dict[str, Any], requested: dict[str, dict[str, Any]]) -> set[str]:
+    """The requested tracks that are neither English nor in the video's own language.
+
+    The language comes from the audio track and from the "<lang>-orig" automatic caption.
+    Where neither tells, every uploaded track is kept: one of them is probably the original.
+    """
+    # A merged format joins the languages of its parts with "+".
+    own = {_base(lang) for lang in str(info.get("language") or "").split("+") if lang}
+    own |= {_base(lang) for lang in requested if lang.endswith("-orig")}
+    uploaded = set() if own else set(info.get("subtitles") or {})
+    return {lang for lang in requested if _base(lang) not in {"en", *own} and lang not in uploaded}
+
+
 class OriginalSubsOnlyPP(PostProcessor):
-    """Drop translated and duplicate entries from the subtitles about to be downloaded."""
+    """Drop translated, duplicate and other languages' entries before they are downloaded."""
 
     def run(self, info: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
         requested = info.get("requested_subtitles")
@@ -53,13 +76,16 @@ class OriginalSubsOnlyPP(PostProcessor):
 
         translated = sorted(lang for lang, sub in requested.items() if is_translation(sub))
         copies = sorted(lang for lang in requested if is_orig_copy(lang, requested))
-        dropped = {*translated, *copies}
+        others = unwanted_languages(info, requested) - {*translated, *copies}
+        dropped = {*translated, *copies, *others}
         if dropped:
             info["requested_subtitles"] = {
                 lang: sub for lang, sub in requested.items() if lang not in dropped
             }
         if translated:
-            self.to_screen(f"Skipping machine-translated subtitles: {', '.join(translated)}")
+            self.to_screen(f"Skipping {len(translated)} machine-translated subtitles")
         if copies:
             self.to_screen(f"Skipping duplicate subtitles: {', '.join(copies)}")
+        if others:
+            self.to_screen(f"Skipping subtitles in other languages: {', '.join(sorted(others))}")
         return [], info

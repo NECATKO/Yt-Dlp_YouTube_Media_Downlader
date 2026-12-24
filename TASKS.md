@@ -3,7 +3,12 @@
 Derin incelemenin ilk altı bulgusu düzeltildi (ayrıntı: `CHANGELOG.md` → `[0.5.1]`): disk takılı değilken arşiv onarımı, vekil sunucu arkasında PIN'in atlanması, uzun GIF onayı, kopan canlı bağlantı, web iş kuyruğu, SIGTERM/SIGHUP temizliği.
 
 - [x] Sürüm 0.5.1 (24 Aralık): sürüm numarası, CHANGELOG (14 Aralık'taki `b730948` dahil), tag `v0.5.1` ve GitHub release (yerelde paketlendi; CI kapalı)
-- [ ] İncelemeden kalan orta öncelikliler: GUI açıkken verilen `--lan`'ın yok sayılması, silinmiş/özel videolu playlist'in hep "başarısız" görünmesi, geçersiz ayarın eskisini silmesi, uzak istemcinin ntfy sunucusunu ve indirme klasörünü değiştirebilmesi, video/ses playlist'inde ban koruması, GIF izinleri (0600), 720p seçeneği
+- [x] Geliştirme incelemesi, 1. paket (ayrıntı: `CHANGELOG.md` → `[Unreleased]`): tanınmayan YouTube engeli ve her modda koruma, canlı yayının yarım arşivlenmesi, özel/silinmiş videolu playlist, liste tuzağı, ilerleme çubuğu; arşivde videonun kendi dilindeki altyazı
+- [ ] 1. paketin gerçek YouTube'da denenmesi: canlı yayını olan bir kanal, özel videolu bir liste, Türkçe altyazılı bir arşiv
+- [ ] 2. paket (Web arayüzü): sonuç kartı (dosya adı, klasörü aç, telefona kaydet), hata nedeni + "Tekrar dene", birden çok link, son seçimleri hatırlama, 720p, GUI açıkken yok sayılan `--lan`
+- [ ] 3. paket (uzun ömür): yt-dlp güncellemesini geri alma ve "güncelle ve tekrar dene", yerel sürüm betiği, loglara ilerleme satırı yazmama
+- [ ] 4. paket: `downloader.py sync` (arşivlenen kanal ve listeleri güncelleme); önce konsol ve web'in ortak indirme çekirdeği
+- [ ] İncelemeden kalan orta öncelikliler: geçersiz ayarın eskisini silmesi, uzak istemcinin ntfy sunucusunu ve indirme klasörünü değiştirebilmesi, GIF izinleri (0600)
 - [ ] `kill -9` veya elektrik kesintisinde `cache/web_uploads` yine kalır
 
 ---

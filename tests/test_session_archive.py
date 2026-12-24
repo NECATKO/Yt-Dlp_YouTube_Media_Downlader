@@ -68,6 +68,7 @@ class Recorder:
         log_path: Path,
         *,
         stop_on_ban: bool = False,
+        ban_side_files: bool = True,
         sink: Any = None,
         cancel: Any = None,
     ) -> int:
@@ -76,6 +77,7 @@ class Recorder:
                 "cmd": cmd,
                 "log_path": log_path,
                 "stop_on_ban": stop_on_ban,
+                "ban_side_files": ban_side_files,
                 "sink": sink,
                 "cancel": cancel,
             }
@@ -138,6 +140,7 @@ class TestArchiveDownload:
         (call,) = runner.calls
         cmd = call["cmd"]
         assert call["stop_on_ban"] is True
+        assert call["ban_side_files"] is True
         assert "--write-info-json" in cmd
         assert "--no-playlist" in cmd
         assert cmd[cmd.index("--download-archive") + 1] == str(
@@ -444,10 +447,12 @@ class TestRegularModesUnchanged:
 
         assert session._process_one_cycle() == CycleOutcome.EXIT_SUCCESS
 
-        assert t("prompt_playlist") in ui.prompts
+        assert t("prompt_playlist_only") in ui.prompts
         assert fetched == [CHANNEL_URL]
         (call,) = runner.calls
-        assert call["stop_on_ban"] is False
+        # A block stops every mode; a refused subtitle or cover only stops an archive.
+        assert call["stop_on_ban"] is True
+        assert call["ban_side_files"] is False
         assert "--write-info-json" not in call["cmd"]
 
     def test_an_mp4_tab_url_keeps_its_tab(

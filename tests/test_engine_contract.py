@@ -27,7 +27,9 @@ from tests.engine import (
     write_info,
     write_playlist,
 )
+from ytdlp_app.models import PlaylistEntry
 from ytdlp_app.outcome import read_manifest
+from ytdlp_app.run_notes import read_run_notes
 from ytdlp_app.settings import AppSettings
 
 pytestmark = [requires_media_tools, pytest.mark.integration]
@@ -832,3 +834,61 @@ class TestArchivePlaylistKeepsGoing:
 
         assert result.returncode != 0
         assert archive_ids(b.archive_path) == ["idFINEFINE1"]
+
+
+class TestLiveStreamsAreLeftForLater:
+    @pytest.mark.parametrize("status", ["is_live", "is_upcoming", "post_live"])
+    def test_a_channel_archive_skips_a_stream_that_is_not_over(
+        self, workspace: tuple[Path, Path], status: str
+    ) -> None:
+        src, out = workspace
+        media = make_media(src / "clip.mp4")
+        b = builder(out, is_playlist=True)
+        items = [
+            item("idAAAAAAAA1", "Now", media, extra={"live_status": status}),
+            item("idBBBBBBBB2", "Over", media, extra={"live_status": "was_live"}),
+            item("idCCCCCCCC3", "Plain", media),
+        ]
+        for cmd in (b.build_archive(), b.build_mp4_quality_mkv()):
+            done = run_engine(cmd, write_playlist(src, items))
+            assert done.returncode == 0, done.stderr
+            assert sorted(archive_ids(b.archive_path)) == ["idBBBBBBBB2", "idCCCCCCCC3"]
+            log = out.parent / "run.log"
+            log.write_text(done.stdout, encoding="utf-8")
+            found = read_run_notes(log, [PlaylistEntry(1, "idAAAAAAAA1", "Now", "")])
+            assert found.postponed == ("idAAAAAAAA1",)
+
+    def test_one_live_video_asked_for_by_itself_is_recorded(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        src, out = workspace
+        media = make_media(src / "clip.mp4")
+        b = builder(out)
+        info = write_info(src, item("idAAAAAAAA1", "Now", media, extra={"live_status": "is_live"}))
+        run_engine(b.build_mp4_quality_mkv(), info)
+        assert archive_ids(b.archive_path) == ["idAAAAAAAA1"]
+
+
+class TestArchiveSubtitleLanguages:
+    def test_the_videos_own_language_is_kept_and_other_ones_are_not_fetched(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        src, out = workspace
+        media = make_media(src / "clip.mp4")
+        sub = src / "sub.srt"
+        sub.write_text("1\n00:00:00,000 --> 00:00:00,200\nmerhaba\n", encoding="utf-8")
+        there = [{"url": sub.as_uri(), "ext": "srt"}]
+        # Asking for this one would fail the item.
+        gone = [{"url": (src / "missing.srt").as_uri(), "ext": "srt"}]
+        extra = {
+            "language": "tr",
+            "subtitles": {"tr": there, "de": gone, "live_chat": gone},
+            "automatic_captions": {"fr": gone},
+        }
+        b = builder(out)
+        done = run_engine(
+            b.build_archive(), write_info(src, item("idAAAAAAAA1", "T", media, extra=extra))
+        )
+        assert done.returncode == 0, done.stderr
+        assert [p.name for p in out.rglob("*.srt")] == ["T [idAAAAAAAA1].tr.srt"]
+        assert archive_ids(b.archive_path) == ["idAAAAAAAA1"]

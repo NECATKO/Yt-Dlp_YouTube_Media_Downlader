@@ -526,12 +526,26 @@
     badge.className = `status-badge ${status}`;
   }
 
+  // "Downloading (mp4)... · Item 7 of 20 · 3.2MiB/s · ETA 01:10"
+  function showStage(stage, detail) {
+    $("#job-stage").textContent = [stage, detail].filter(Boolean).join(" · ");
+  }
+
+  function showProgress(msg) {
+    if (msg.stage) showStage(msg.stage, msg.detail);
+    if (msg.progress === null || msg.progress === undefined) return;
+    const fill = $("#job-progress-fill");
+    fill.classList.remove("indeterminate");
+    fill.style.width = `${msg.progress}%`;
+    $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
+  }
+
   function renderJob(job) {
     $("#active-job-empty").hidden = true;
     $("#active-job-box").hidden = false;
     renderStatusBadge(job.status);
 
-    $("#job-stage").textContent = job.stage || "";
+    showStage(job.stage, job.detail);
     $("#job-title").textContent = job.title || "";
 
     const running = isLive(job);
@@ -644,30 +658,12 @@
         const logEl = $("#job-logs");
         logEl.insertAdjacentHTML("beforeend", renderLogLine(msg.line));
         logEl.scrollTop = logEl.scrollHeight;
-        if (msg.stage) $("#job-stage").textContent = msg.stage;
-        if (msg.progress !== null && msg.progress !== undefined) {
-          const fill = $("#job-progress-fill");
-          fill.classList.remove("indeterminate");
-          fill.style.width = `${msg.progress}%`;
-          $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
-        }
+        showProgress(msg);
       } else if (msg.type === "progress") {
-        if (msg.stage) $("#job-stage").textContent = msg.stage;
-        if (msg.progress !== null && msg.progress !== undefined) {
-          const fill = $("#job-progress-fill");
-          fill.classList.remove("indeterminate");
-          fill.style.width = `${msg.progress}%`;
-          $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
-        }
+        showProgress(msg);
       } else if (msg.type === "status") {
         if (msg.status) renderStatusBadge(msg.status);
-        if (msg.stage) $("#job-stage").textContent = msg.stage;
-        if (msg.progress !== null && msg.progress !== undefined) {
-          const fill = $("#job-progress-fill");
-          fill.classList.remove("indeterminate");
-          fill.style.width = `${msg.progress}%`;
-          $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
-        }
+        showProgress(msg);
       } else if (msg.type === "done") {
         es.close();
         state.activeEventSource = null;

@@ -9,7 +9,7 @@ A portable application that wraps yt-dlp and ffmpeg, with a console interface fo
 - **Browser-based local Web GUI**: Launch with `downloader.py gui` (or `bash run-gui.sh` / `Run_GUI.bat` / Desktop shortcut, or type `w` at the URL prompt). Zero extra dependencies, dark/light theme, drag-and-drop video trimming, live job progress & cancel (downloads run one at a time), animated GIF preview & gallery, archive repair, visual `config.json` settings editor, **PIN-protected phone access with QR code** (`--lan`, Tailscale/Wi-Fi), and **phone push notifications** (`ntfy` / `Telegram`)
 - **Animated GIF converter**: Convert either a local video file or a downloaded video URL into a crisp 2-pass palette GIF (`palettegen` + `paletteuse`), with quality presets (*Small / Balanced / High*), custom FPS & width, and optional start–end trimming. A GIF over 60 seconds, or about 200 MB, is made only after you confirm it
 - **Interactive prompts**: Choose MP4/MP3/Archive/GIF mode, playlist vs single video, and quality profiles
-- **Honest results**: a run is judged by what it left behind (the download archive and the files), not by yt-dlp's exit code; you are told what was downloaded, what was already there, what failed and what is missing
+- **Honest results**: a run is judged by what it left behind (the download archive and the files), not by yt-dlp's exit code; you are told what was downloaded, what was already there, what failed and what is missing. A private or deleted video, or a stream that is still live, is named but does not make a playlist a failure
 - **Archive mode**: Preserve a whole channel (or a single video) with its description, subtitles, thumbnail and metadata, paced to avoid rate limits and IP bans
 - **Archive check and repair**: compare the archives with the files on disk, preview a repair, redownload what is missing (type `a` at the URL prompt, or `downloader.py audit`)
 - **Settings in one file**: download folders, proxy, speed limit, audio format, subtitles, resolution limits, GIF defaults and the archive waits are in `config.json` (see [Settings](#settings))
@@ -19,7 +19,7 @@ A portable application that wraps yt-dlp and ffmpeg, with a console interface fo
 ## How it works
 1. Launch `Run.bat` (Windows) or `bash run.sh` (Linux; `./run.sh` works once the file is executable, which a ZIP download does not preserve). The first launch downloads the portable runtime into `runtime/` (once, about 150 MB on Windows and 220 MB on Linux).
 2. You are asked once for base download folders (defaults: `downloads/Videos` and `downloads/Music` inside the program folder). Choices are saved to `config.json`.
-3. Each session: enter a URL, choose Video (MP4), Audio (in the format set in the settings, MP3 by default) or Archive (see [Archive mode](#archive-mode)), decide whether a playlist URL should grab the whole list or only that video, then pick the MP4 profile when relevant.
+3. Each session: enter a URL, choose Video (MP4), Audio (in the format set in the settings, MP3 by default) or Archive (see [Archive mode](#archive-mode)), decide whether a playlist URL should grab the whole list or only that video (a link that is only a playlist or channel is downloaded whole or not at all), then pick the MP4 profile when relevant.
 4. yt-dlp runs with resume/retry flags (`--continue`, `--retries infinite`, `--fragment-retries infinite`); a download that keeps failing skips to the next playlist item, but a failed conversion, merge or embedding step, or a fragment that stays missing, leaves the item **undone** (it is not written to the download archive) so the next run retries it; a log captures the full command output.
 5. When the run ends you get one of three verdicts: *all done*, *finished with problems* (some items downloaded, some not; the ones that did not are listed) or *nothing was downloaded*. The exit code describes the whole session: 0 when everything went well, 1 when any download failed or left items undone (even if a later one succeeded), 130 when you cancelled with Ctrl+C.
 6. After finishing, you can immediately start another download from the same session.
@@ -65,14 +65,15 @@ File names carry the video id, so two different videos with the same title are t
 ## Archive mode
 For preserving a channel that may disappear. Pick **Archive** as the mode and enter a channel URL (`https://www.youtube.com/@name`, `/channel/UC...`, or a tab such as `/@name/videos`), a playlist, or a single video.
 
-- **What is kept, per video** (each in its own folder): the video (best quality up to your resolution limit, 1080p by default, always delivered as MKV with chapters and metadata embedded), `.description`, `.info.json`, the thumbnail, and uploaded plus auto-generated subtitles in English converted to `.srt`. YouTube's machine translations are skipped (a video in another language gets no English subtitle unless the channel uploaded one), so only subtitles that actually exist on the video are kept.
+- **What is kept, per video** (each in its own folder): the video (best quality up to your resolution limit, 1080p by default, always delivered as MKV with chapters and metadata embedded), `.description`, `.info.json`, the thumbnail, and uploaded plus auto-generated subtitles, in English and in the video's own language, converted to `.srt`. If YouTube does not say which language that is, every uploaded subtitle is kept. YouTube's machine translations are skipped (a video in another language gets no English subtitle unless the channel uploaded one), so only subtitles that actually exist on the video are kept. Videos archived with 0.5.1 or older have English only; to get the others, download them again (see below).
 - **Complete or not at all.** An item enters the archive file only when everything it has was saved:
   - a missing HLS/DASH fragment fails the item (yt-dlp's default is to skip it and report success, leaving a video with a hole in it); after the 10 retries the item is left out of the archive and the next run fetches it again;
   - a subtitle that exists but could not be downloaded, or thumbnails that were listed but none of which could be saved, stop the item too (a bundled plugin, `ArchiveComplete`, checks before the video is downloaded, so no bandwidth is spent on it). A video that has *no* subtitles or thumbnail is complete without them, and a 404 on the best thumbnail does not matter while a lesser one arrived.
 - **A channel URL archives the whole channel.** yt-dlp returns the Videos, Shorts and Live tabs as nested playlists; all of them are downloaded, and the "whole playlist or this video" question is skipped. A tab URL (`/@name/videos`, `/shorts`, `/streams`, ...) would make yt-dlp list that tab only, so archive mode replaces it with the channel URL for the listing and the download, and says so; the log records both. `/@name/live` and a tab URL with `list=` are left as entered. The video and audio modes keep the tab you gave.
 - **The archive file is keyed by the real channel id** (`channel_UC..._archive.txt`), so the handle URL, the `/channel/` URL and any tab URL of the same channel all resume one archive, even if the handle changes. The id comes from the one listing request, so there is no separate lookup; if the listing fails for a reason other than a block and the URL carries a `/channel/UC...` id, that id is used instead. A handle URL whose listing fails stops before downloading instead of writing a handle-keyed archive that a later id-keyed run would not see.
 - **Pacing** (defaults): 1.5 s between requests, 15–45 s (random) between videos, 5 s before each subtitle download, 10 retries instead of infinite. The waits are under `settings.archive` in `config.json`. Your speed limit and proxy still apply.
-- **Ban protection**: if yt-dlp reports `HTTP Error 429` or YouTube's *"Sign in to confirm you're not a bot"*, the download is stopped immediately (yt-dlp and everything it started, ffmpeg included), the event is written to the log (`[BAN-GUARD]`), and you are told to **wait a few hours and enter the same URL again: it resumes where it left off.**
+- **A stream that is live, announced or still being processed is left for a later run**: yt-dlp would record it from the current moment on and call it done. Playlists and channels in the video and audio modes do the same; a single live video is recorded there, as asked.
+- **Ban protection** (in every mode): if yt-dlp reports `HTTP Error 429`, YouTube's *"Sign in to confirm you're not a bot"* or *"This content isn't available, try again later"*, the download is stopped immediately (yt-dlp and everything it started, ffmpeg included), the event is written to the log (`[BAN-GUARD]`), and you are told to **wait a few hours and enter the same URL again: it resumes where it left off.**
 - To keep request volume low, a channel or playlist is listed once (for the channel id and the list of items the run is judged against, paced by the request wait). A single video sends no listing request.
 
 ## What "already downloaded" means
@@ -175,6 +176,7 @@ Everything is in `config.json`, written with all its defaults on first launch; e
 | `app.py` | Application entry point, configuration loading, the `audit` command |
 | `session.py` | Interactive session manager handling the main loop |
 | `planning.py` | Output folders, templates and archive file names (checked to stay inside `archives/`) |
+| `run_notes.py` | Why a run left items out (private, deleted, still live), read from its log |
 | `outcome.py` | The result model: completed / already present / failed / missing / banned / cancelled, judged from the archive, the manifest and the disk, and the messages built from it |
 | `archive_audit.py` | Archive check, repair preview, backup and apply, and the archive tools menu |
 | `config.py` | Config loading/saving (atomic), schema migration, interactive folder setup |
@@ -184,7 +186,7 @@ Everything is in `config.json`, written with all its defaults on first launch; e
 | `redact.py` | Masks proxy credentials in anything shown or logged |
 | `ui.py` | Console UI with panels and menus that fit the terminal (Protocol-based) |
 | `yt_dlp.py` | CommandBuilder class for constructing yt-dlp arguments |
-| `plugins/` | yt-dlp plugins: `original_subs` (no machine-translated subtitles), `mp4_compat` (H.264 + AAC), `complete` (no item with an unsaved subtitle or thumbnail), `ledger` (the manifest) |
+| `plugins/` | yt-dlp plugins: `original_subs` (which subtitles an archive keeps), `mp4_compat` (H.264 + AAC), `complete` (no item with an unsaved subtitle or thumbnail), `ledger` (the manifest) |
 | `exec.py` | Command execution with output streaming, logging, the ban guard, process-group cleanup and time limits |
 | `windows_process.py` | Windows job objects: a command and everything it starts are stopped together, also after the command itself has exited |
 | `playlist.py` | YouTube URL classification, playlist and channel listing (channel tabs flattened, channel id), archive reading |
@@ -211,7 +213,7 @@ Everything is in `config.json`, written with all its defaults on first launch; e
 | Change download folders | Edit `videos_dir` / `music_dir` in `config.json` and start the app again. |
 | Download something again / a file was deleted | Type `a` at the URL prompt (archive tools) or run `downloader.py audit`; see [What "already downloaded" means](#what-already-downloaded-means). Deleting an archive file by hand also works, but forgets everything in it. |
 | "Finished with problems" | The items that were not downloaded are listed; run the same URL again to retry them (the log has the reasons). |
-| Archive stopped with "YouTube is temporarily blocking requests" | Wait a few hours and enter the same URL again; it resumes. Consider raising the archive waits (`settings.archive` in `config.json`) or using a proxy. |
+| A download stopped with "YouTube is temporarily blocking requests" | Wait a few hours and enter the same URL again; it resumes. Consider raising the archive waits (`settings.archive` in `config.json`) or using a proxy. |
 | A setting was replaced by its default at startup | The message names the field and why; fix it in `config.json`. |
 | Deno warning appears | Run `install.ps1` / `bash install.sh` again. |
 

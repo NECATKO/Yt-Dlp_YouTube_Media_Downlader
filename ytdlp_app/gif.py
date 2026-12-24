@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 from .exceptions import ValidationError, YtDlpWrapperError
 from .exec import run_capture, run_cmd_tee
 from .i18n import t
-from .playlist import is_playlist_url, video_id_from_url
+from .playlist import is_whole_list_url
 from .preflight import format_size
 from .settings import GIF_DITHERS, GifSettings
 from .system import ffmpeg_available
@@ -693,7 +693,7 @@ def is_single_video_url_for_gif(url: str) -> bool:
     ``watch?v=...&list=...`` URL, but a ``/playlist`` or channel URL would download
     every video it lists, only for the first one to be used.
     """
-    return not is_playlist_url(url) or video_id_from_url(url) is not None
+    return not is_whole_list_url(url)
 
 
 def _claim_output_path(preferred: Path) -> Path:

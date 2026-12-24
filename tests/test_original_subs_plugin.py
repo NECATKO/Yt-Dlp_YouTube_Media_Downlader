@@ -94,7 +94,8 @@ class TestOriginalSubsOnlyPP:
 
     def test_uploaded_turkish_subtitles_are_kept(self, plugin: Any) -> None:
         manual = "https://www.youtube.com/api/timedtext?v=x&lang=tr&fmt=vtt"
-        info = {"requested_subtitles": {"tr": {"url": manual, "ext": "vtt"}}}
+        track = {"url": manual, "ext": "vtt"}
+        info = {"requested_subtitles": {"tr": track}, "subtitles": {"tr": [track]}}
         _, result = plugin.OriginalSubsOnlyPP(None).run(info)
         assert set(result["requested_subtitles"]) == {"tr"}
 
@@ -126,3 +127,60 @@ def test_yt_dlp_finds_the_plugin_through_plugin_dirs(tmp_path: Path) -> None:
         cwd=tmp_path,
     )
     assert out.stdout.strip() == "OriginalSubsOnlyPP"
+
+
+def _track(lang: str, *, auto: bool = False, to: str | None = None) -> dict[str, Any]:
+    url = f"https://www.youtube.com/api/timedtext?v=x&lang={lang}&fmt=vtt"
+    return {"url": url + ("&kind=asr" if auto else "") + (f"&tlang={to}" if to else "")}
+
+
+class TestLanguagesKept:
+    """Archive mode asks yt-dlp for every track; the plugin picks English and the video's own."""
+
+    def keep(self, plugin: Any, requested: dict[str, Any], **info: Any) -> set[str]:
+        uploaded = info.pop("uploaded", ())
+        info["subtitles"] = {lang: [requested[lang]] for lang in uploaded}
+        _, result = plugin.OriginalSubsOnlyPP(None).run(
+            {"id": "x", "requested_subtitles": requested, **info}
+        )
+        return set(result["requested_subtitles"])
+
+    def test_a_turkish_video_keeps_its_uploaded_and_automatic_turkish(self, plugin: Any) -> None:
+        requested = {
+            "tr": _track("tr"),
+            "de": _track("de"),
+            "tr-orig": _track("tr", auto=True),
+            "en": _track("tr", auto=True, to="en"),
+        }
+        kept = self.keep(plugin, requested, uploaded=("tr", "de"), language="tr")
+        assert kept == {"tr", "tr-orig"}
+
+    def test_the_automatic_caption_names_the_language_when_nothing_else_does(
+        self, plugin: Any
+    ) -> None:
+        requested = {
+            "tr": _track("tr", auto=True),
+            "tr-orig": _track("tr", auto=True),
+            "fr": _track("tr", auto=True, to="fr"),
+        }
+        assert self.keep(plugin, requested, language=None) == {"tr"}
+
+    def test_an_english_video_still_keeps_english_only(self, plugin: Any) -> None:
+        requested = {
+            "en": _track("en"),
+            "en-GB": _track("en-GB"),
+            "es": _track("es"),
+            "en-orig": _track("en", auto=True),
+        }
+        kept = self.keep(plugin, requested, uploaded=("en", "en-GB", "es"), language="en-US")
+        assert kept == {"en", "en-GB", "en-orig"}
+
+    def test_every_uploaded_track_is_kept_when_the_language_is_unknown(self, plugin: Any) -> None:
+        """An old video without automatic captions does not say what it is spoken in."""
+        requested = {"tr": _track("tr"), "az": _track("az")}
+        assert self.keep(plugin, requested, uploaded=("tr", "az")) == {"tr", "az"}
+
+    def test_a_language_whose_code_starts_with_en_is_not_english(self, plugin: Any) -> None:
+        requested = {"en": _track("en"), "enm": _track("enm")}
+        kept = self.keep(plugin, requested, uploaded=("en", "enm"), language="en")
+        assert kept == {"en"}

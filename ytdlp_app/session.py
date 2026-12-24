@@ -62,12 +62,14 @@ from .playlist import (
     get_playlist_id,
     is_channel_url,
     is_playlist_url,
+    is_whole_list_url,
     is_youtube_host,
     read_archive_ids,
     video_id_from_url,
 )
 from .preflight import ListingStatus, confirm_disk_space, format_size, guarded_listing
 from .redact import redact_secrets, register_proxy
+from .run_notes import read_run_notes
 from .settings import AppSettings
 from .system import (
     MIN_YTDLP_VERSION,
@@ -878,7 +880,14 @@ class InteractiveSession:
         # "this video" in a channel URL to fall back to.
         channel_archive = archive_mode and is_channel_url(url)
         force_single = False
-        if playlist_like and not channel_archive:
+        if is_whole_list_url(url) and not channel_archive:
+            # There is no "only this video" to offer, and the list may be long.
+            choice = self.ui.pick(
+                t("prompt_playlist_only"), [t("playlist_full"), t("playlist_cancel")]
+            )
+            if choice != PlaylistChoice.ALL:
+                return CycleOutcome.CONTINUE
+        elif playlist_like and not channel_archive:
             what = self.ui.pick(
                 t("prompt_playlist"),
                 [
@@ -1072,6 +1081,7 @@ class InteractiveSession:
             banned=report.banned,
             cancelled=report.cancelled,
             locate=lambda ident, path: locate(ident, path, mode=mode, index=media).status,
+            notes=read_run_notes(log_path, entries, single=not is_playlist),
         )
         append_log(
             log_path,
@@ -1079,7 +1089,8 @@ class InteractiveSession:
             f"DOWNLOAD_FINISHED status={outcome.status} stage_codes={list(report.codes)} "
             f"completed={outcome.completed} already_present={outcome.already_present} "
             f"failed={list(outcome.failed)} missing={list(outcome.missing)} "
-            f"failed_unknown={outcome.failed_unknown} unverified={outcome.unverified}\n",
+            f"failed_unknown={outcome.failed_unknown} unverified={outcome.unverified} "
+            f"postponed={list(outcome.postponed)} unavailable={list(outcome.unavailable)}\n",
         )
 
         status = outcome.status
@@ -1110,8 +1121,8 @@ class InteractiveSession:
             if outcome.missing:
                 # Recorded as done, file gone: only the archive tools bring it back.
                 self.ui.print(paint(t("archive_records_note"), Colors.CYAN))
-            if outcome.missing and not outcome.failed and not outcome.failed_unknown:
-                # yt-dlp reported nothing wrong, so there is no download error to explain.
+            if not outcome.failed and not outcome.failed_unknown:
+                # The outcome said it all: there is no download error to explain.
                 stop = self.ui.prompt_exit_on_failure()
             else:
                 stop = self.handle_error(log_path)
@@ -1225,9 +1236,14 @@ class InteractiveSession:
 
         codes: list[int] = []
 
-        def run(cmd: list[str], *, stop_on_ban: bool = False) -> int:
+        def run(cmd: list[str]) -> int:
             rc = run_cmd_tee(
-                cmd, log_path, stop_on_ban=stop_on_ban, sink=self.sink, cancel=self.cancel
+                cmd,
+                log_path,
+                stop_on_ban=True,
+                ban_side_files=plan.mode == DownloadMode.ARCHIVE,
+                sink=self.sink,
+                cancel=self.cancel,
             )
             codes.append(rc)
             return rc
@@ -1244,7 +1260,7 @@ class InteractiveSession:
                 f"{paint('### ' + t('archive_title'), Colors.MAGENTA, Colors.BOLD)} "
                 f"{paint(t('archive_desc'), Colors.CYAN)}"
             )
-            run(cmd_builder.build_archive(), stop_on_ban=True)
+            run(cmd_builder.build_archive())
             return report()
 
         if plan.mode == DownloadMode.VIDEO:

@@ -66,6 +66,32 @@ class TestDetectBanSignal:
     def test_ignores_everything_else(self, line: str) -> None:
         assert detect_ban_signal(line) is None
 
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable. This content isn't available, "
+            "try again later. The current session has been rate-limited by YouTube for up to an "
+            "hour. It is recommended to use `-t sleep` to add a delay between video requests",
+            "ERROR: [youtube] dQw4w9WgXcQ: This content isn\u2019t available, try again later.",
+            "ERROR: [youtube] dQw4w9WgXcQ: This content isn\ufffdt available, try again later.",
+        ],
+    )
+    def test_session_limit(self, line: str) -> None:
+        assert detect_ban_signal(line) is BanSignal.SESSION_LIMITED
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests",
+            "WARNING: Unable to download video thumbnail 41: HTTP Error 429: Too Many Requests",
+        ],
+    )
+    def test_a_side_file_counts_only_where_it_is_part_of_the_item(self, line: str) -> None:
+        assert detect_ban_signal(line) is BanSignal.RATE_LIMITED
+        assert detect_ban_signal(line, side_files=False) is None
+        video = "ERROR: [youtube] x: Unable to download webpage: HTTP Error 429"
+        assert detect_ban_signal(video, side_files=False) is BanSignal.RATE_LIMITED
+
     def test_find_scans_every_line(self) -> None:
         stderr = (
             "WARNING: something harmless\n"
@@ -115,8 +141,15 @@ class TestRunCmdTeeBanGuard:
         assert run_cmd_tee(cmd, log, stop_on_ban=True) == BAN_RETURN_CODE
         assert BanSignal.BOT_CHECK.value in log.read_text(encoding="utf-8")
 
+    def test_a_refused_subtitle_does_not_stop_a_video_download(self, tmp_path: Path) -> None:
+        log = tmp_path / "run.log"
+        cmd = _script("ERROR: Unable to download video subtitles for 'en': HTTP Error 429")
+
+        assert run_cmd_tee(cmd, log, stop_on_ban=True, ban_side_files=False) == 0
+        assert run_cmd_tee(cmd, log, stop_on_ban=True) == BAN_RETURN_CODE
+
     def test_guard_is_off_by_default(self, tmp_path: Path) -> None:
-        """MP4/MP3 keep their behavior: the process runs to its own exit code."""
+        """Nobody asked: the process runs to its own exit code."""
         log = tmp_path / "run.log"
         cmd = _script("ERROR: [youtube] x: HTTP Error 429: Too Many Requests")
 

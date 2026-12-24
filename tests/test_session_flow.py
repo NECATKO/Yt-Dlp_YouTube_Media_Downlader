@@ -51,6 +51,7 @@ class Script:
         log_path: Path,
         *,
         stop_on_ban: bool = False,
+        ban_side_files: bool = True,
         sink: Any = None,
         cancel: Any = None,
     ) -> int:
@@ -128,7 +129,7 @@ class TestJudgedByWhatWasLeftBehind:
         ui = ScriptedUI([VIDEO, FULL, QUALITY, MKV, EXIT])
 
         class WithManifest(Recorder):
-            def __call__(self, cmd, log_path, *, stop_on_ban=False, sink=None, cancel=None):
+            def __call__(self, cmd, log_path, *, stop_on_ban=False, **_kw):
                 rc = super().__call__(cmd, log_path, stop_on_ban=stop_on_ban)
                 archive = Path(cmd[cmd.index("--download-archive") + 1])
                 manifest = archive.with_name(archive.stem + ".files.tsv")

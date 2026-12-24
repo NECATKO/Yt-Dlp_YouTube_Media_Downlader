@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Archive mode also keeps the subtitles in the video's own language**, uploaded and automatic; it kept English only, so a Turkish video lost its own subtitles. Machine translations are still skipped. Videos already archived are not fetched again for it.
+- **The Web GUI shows the playlist item, the speed and the time left** beside the stage of a download.
+
 ### Fixed
+- **One of YouTube's blocks was not recognised**: "This content isn't available, try again later", which lasts up to an hour. Archive mode went on asking for every remaining video. The ban guard also works in the video and audio modes now, where it was off; there a refused subtitle or cover alone does not stop the download.
+- **A stream that was still live could be archived as done**, recorded only from that moment on, and was then never fetched whole. Archive mode, and playlists and channels in the other modes, leave live, announced and still processing streams for a later run and name them.
+- **One private or deleted video made a playlist "failed" on every run.** Items YouTube does not hand out (private, removed, members only, blocked in your country, age-restricted) are listed with the reason and no longer count as failures. If nothing else was there to download, the run still ends as failed.
+- **A playlist or channel link could be downloaded whole although "the entire list" was not chosen**, into the folder for single videos. The Web GUI now refuses such a link until the box is ticked, and the console offers the whole list or nothing. API clients get status 400 without `playlist_all`.
+- **The Web GUI's progress bar stopped at 99.5% after the first file.** It now covers every item of a playlist and every file of an item.
 - **A first launch said that `config.json` "was updated to the current format"** although there was no such file yet. The message now appears only when an older configuration was really brought up to date.
 - **`settings.example.json` was missing from the portable ZIP**, although the README in it points to that file. The release job packs it, and a test compares the README with the packed files.
 

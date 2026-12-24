@@ -107,31 +107,44 @@ class BanSignal(StrEnum):
 
     RATE_LIMITED = "HTTP 429 Too Many Requests"
     BOT_CHECK = "Sign in to confirm you're not a bot"
+    SESSION_LIMITED = "This content isn't available, try again later"
 
 
 _RATE_LIMIT_RE = re.compile(r"HTTP Error 429|429:? Too Many Requests", re.IGNORECASE)
 # YouTube writes the apostrophe as U+2019; accept the ASCII one as well, and
 # U+FFFD, which is what U+2019 becomes if a child's output was mis-decoded.
 _BOT_CHECK_RE = re.compile(r"Sign in to confirm you[\u2019'\ufffd]re not a bot", re.IGNORECASE)
+# A block of up to an hour that YouTube words like a missing video; yt-dlp adds the second
+# phrase.
+_SESSION_LIMIT_RE = re.compile(
+    r"content isn[\u2019'\ufffd]t available, try again later|rate-limited by YouTube", re.IGNORECASE
+)
+# A subtitle or thumbnail that was refused. Their addresses have limits of their own.
+_SIDE_FILE_RE = re.compile(r"Unable to download video (?:subtitles|thumbnail)")
 # Only yt-dlp's own diagnostics count. A download line can quote a video title,
 # and a title may well mention either phrase. "Got error:" is how the fragment
 # downloader reports a failed attempt before retrying it.
 _DIAGNOSTIC_MARKERS = ("ERROR:", "WARNING:", "Got error:")
 
 
-def detect_ban_signal(line: str) -> BanSignal | None:
+def detect_ban_signal(line: str, *, side_files: bool = True) -> BanSignal | None:
     """Recognize the output yt-dlp prints once YouTube starts blocking requests.
 
     Args:
         line: One line of yt-dlp output.
+        side_files: Whether a refused subtitle or thumbnail counts as a block too.
 
     Returns:
         The kind of block, or None for any other line.
     """
     if not any(marker in line for marker in _DIAGNOSTIC_MARKERS):
         return None
+    if not side_files and _SIDE_FILE_RE.search(line):
+        return None
     if _BOT_CHECK_RE.search(line):
         return BanSignal.BOT_CHECK
+    if _SESSION_LIMIT_RE.search(line):
+        return BanSignal.SESSION_LIMITED
     if _RATE_LIMIT_RE.search(line):
         return BanSignal.RATE_LIMITED
     return None
@@ -387,6 +400,7 @@ def run_cmd_tee(
     log_path: Path,
     *,
     stop_on_ban: bool = False,
+    ban_side_files: bool = True,
     sink: OutputSink | None = None,
     cancel: threading.Event | None = None,
 ) -> int:
@@ -404,6 +418,8 @@ def run_cmd_tee(
         stop_on_ban: Stop the command as soon as its output shows YouTube
             rate limiting (HTTP 429) or demanding a bot check. Continuing to
             send requests at that point only extends the block.
+        ban_side_files: Whether a refused subtitle or thumbnail stops it too. True for
+            archive mode, where they are part of the item.
         sink: Where the output is shown; None is the console.
         cancel: When set (from another thread), the command is stopped and the call
             returns as for Ctrl+C. None leaves Ctrl+C as the only way to cancel.
@@ -463,7 +479,9 @@ def run_cmd_tee(
                         out.write(colorize_line(line), end="")
                     f.write(line)
 
-                    signal_seen = detect_ban_signal(line) if stop_on_ban else None
+                    signal_seen = (
+                        detect_ban_signal(line, side_files=ban_side_files) if stop_on_ban else None
+                    )
                     if signal_seen is not None:
                         # Stop before reading further: a merge left running by yt-dlp
                         # could otherwise hold the pipe open.

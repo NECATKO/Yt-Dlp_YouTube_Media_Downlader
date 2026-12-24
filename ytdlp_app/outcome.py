@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from .evidence import EvidenceStatus
 from .i18n import t
+from .run_notes import RunNotes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -52,6 +53,9 @@ class RunOutcome:
         unverified: Items the archive already held whose file could not be checked: no
             recorded path and no id in a file name, or a single item whose id is not
             known. Not a failure, but not proof the file is there either.
+        postponed: Items left for a later run because they are live or only announced.
+        unavailable: (id, reason) of items YouTube does not hand out (private, deleted...).
+            Shown, but not a failure: the next run would end no better.
         not_attempted: Items left undone because the run was stopped (ban or cancel).
         banned: The run was stopped because YouTube started blocking.
         cancelled: The user cancelled.
@@ -64,6 +68,8 @@ class RunOutcome:
     failed_unknown: int = 0
     not_attempted: int = 0
     unverified: int = 0
+    postponed: tuple[str, ...] = ()
+    unavailable: tuple[tuple[str, str], ...] = ()
     banned: bool = False
     cancelled: bool = False
 
@@ -79,6 +85,9 @@ class RunOutcome:
         if self.banned:
             return RunStatus.BANNED
         if self.failures == 0:
+            left_out = self.postponed or self.unavailable
+            if left_out and not (self.completed or self.already_present or self.unverified):
+                return RunStatus.FAILED
             return RunStatus.SUCCESS
         return RunStatus.PARTIAL if self.completed > 0 else RunStatus.FAILED
 
@@ -138,6 +147,7 @@ def evaluate(
     banned: bool = False,
     cancelled: bool = False,
     locate: Callable[[str, Path | None], EvidenceStatus] | None = None,
+    notes: RunNotes | None = None,
 ) -> RunOutcome:
     """Judge a run.
 
@@ -152,7 +162,9 @@ def evaluate(
         cancelled: The user cancelled.
         locate: Decides whether an item's file is on disk, given its id and recorded
             path (see evidence.locate). Defaults to whether the recorded path exists.
+        notes: What the log says about items that were left out (see run_notes).
     """
+    notes = notes or RunNotes()
     before, after = set(archive_before), set(archive_after)
     new = sorted(after - before)
     expected = list(dict.fromkeys(expected_ids)) if expected_ids is not None else None
@@ -172,6 +184,8 @@ def evaluate(
     already_present = 0
     unverified = 0
     failed: list[str] = []
+    postponed: list[str] = []
+    unavailable: list[tuple[str, str]] = []
     not_attempted = 0
     if expected is not None:
         for ident in expected:
@@ -183,10 +197,18 @@ def evaluate(
                     already_present += 1
                 else:
                     unverified += 1
-            elif ident not in after:
+            elif ident in after:
+                continue
+            elif ident in notes.postponed:
+                postponed.append(ident)
+            elif ident in notes.unavailable:
+                unavailable.append((ident, notes.unavailable[ident]))
+            else:
                 failed.append(ident)
         if banned or cancelled:
             not_attempted, failed = len(failed), []
+    elif notes.postponed:
+        postponed.extend(ident for ident in notes.postponed if ident not in after)
     elif (
         not new
         and not banned
@@ -201,9 +223,12 @@ def evaluate(
     failed_unknown = 0
     if not banned and not cancelled:
         last = stage_codes[-1] if stage_codes else 0
-        if last != 0 and not failed and not missing:
+        nothing_archived = expected is None and not new and not postponed
+        # Without the listing, a note about one item does not explain what else went wrong.
+        explained = failed or missing or unavailable or (postponed and expected is not None)
+        if last != 0 and not explained:
             failed_unknown = 1
-        elif expected is None and not new and any(code != 0 for code in stage_codes):
+        elif nothing_archived and any(code != 0 for code in stage_codes):
             # An earlier stage failed and the last one produced nothing either: the
             # clean exit code of the last stage does not make the item done.
             failed_unknown = 1
@@ -217,6 +242,8 @@ def evaluate(
         failed_unknown=failed_unknown,
         not_attempted=not_attempted,
         unverified=unverified,
+        postponed=tuple(postponed),
+        unavailable=tuple(unavailable),
         banned=banned,
         cancelled=cancelled,
     )
@@ -236,7 +263,10 @@ def describe(outcome: RunOutcome) -> list[tuple[str, str]]:
     headline = {
         RunStatus.SUCCESS: ("ok", t("tasks_completed")),
         RunStatus.PARTIAL: ("warn", t("outcome_partial")),
-        RunStatus.FAILED: ("error", t("outcome_failed")),
+        RunStatus.FAILED: (
+            "error",
+            t("outcome_failed") if outcome.failures else t("outcome_nothing"),
+        ),
         RunStatus.BANNED: ("error", t("outcome_banned")),
         RunStatus.CANCELLED: ("warn", t("outcome_cancelled")),
     }[status]
@@ -268,6 +298,12 @@ def describe(outcome: RunOutcome) -> list[tuple[str, str]]:
         )
     if outcome.failed_unknown:
         lines.append(("warn", t("outcome_failed_unknown", count=outcome.failed_unknown)))
+    if outcome.postponed:
+        ids = _listed(outcome.postponed)
+        lines.append(("warn", t("outcome_postponed", count=len(outcome.postponed), ids=ids)))
+    if outcome.unavailable:
+        ids = _listed(tuple(f"{ident} ({why})" for ident, why in outcome.unavailable))
+        lines.append(("warn", t("outcome_unavailable", count=len(outcome.unavailable), ids=ids)))
     if outcome.not_attempted:
         lines.append(("info", t("outcome_not_attempted", count=outcome.not_attempted)))
     return lines

@@ -47,6 +47,10 @@ _CHANNEL_ID_PATTERN = re.compile(r"^UC[\w-]{22}$")
 # A YouTube video id: 11 URL-safe base64 characters.
 _VIDEO_ID_PATTERN = re.compile(r"^[\w-]{11}$")
 
+# Words YouTube puts where an embed address has the video id ("/embed/videoseries?list=...");
+# they happen to look like one.
+_NOT_VIDEO_IDS = frozenset({"videoseries", "live_stream"})
+
 # Path forms that carry a video id as their second segment ("/shorts/<id>", "/live/<id>").
 _VIDEO_PATH_KINDS = ("shorts", "live", "embed", "v", "e")
 
@@ -150,7 +154,18 @@ def video_id_from_url(url: str) -> str | None:
         candidate = query["v"][0]
     elif len(parts) >= 2 and parts[0].lower() in _VIDEO_PATH_KINDS:
         candidate = parts[1]
-    return candidate if candidate and _VIDEO_ID_PATTERN.match(candidate) else None
+    if candidate is None or candidate in _NOT_VIDEO_IDS:
+        return None
+    return candidate if _VIDEO_ID_PATTERN.match(candidate) else None
+
+
+def is_whole_list_url(url: str) -> bool:
+    """Whether the URL is a playlist or channel and names no video of it.
+
+    For such a URL "only this video" has no meaning: ``--no-playlist`` picks the video of a
+    ``watch?v=...&list=...`` address and otherwise lets yt-dlp download the whole list.
+    """
+    return is_playlist_url(url) and video_id_from_url(url) is None
 
 
 def is_channel_url(url: str) -> bool:
