@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A first launch said that `config.json` "was updated to the current format"** although there was no such file yet. The message now appears only when an older configuration was really brought up to date.
+- **`settings.example.json` was missing from the portable ZIP**, although the README in it points to that file. The release job packs it, and a test compares the README with the packed files.
+
 ## [0.5.1] - 2026-12-24
 
 ### Security

@@ -3,6 +3,7 @@ that must match each other do."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -78,6 +79,22 @@ def test_settings_example_is_the_defaults_and_reads_without_a_complaint() -> Non
     assert issues == []
     assert settings.to_dict() == AppSettings().to_dict()
     assert example["config_version"] == 2
+
+
+def test_the_portable_zip_carries_every_file_the_readme_points_to() -> None:
+    """The README is in the ZIP; settings.example.json, which it refers to, once was not."""
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    packed = set(re.findall(r'Copy-Item -Path "([^"]+)" -Destination \$releaseDir', workflow))
+    named = set(
+        re.findall(r"`([\w.-]+\.[\w-]+)`", (ROOT / "README.md").read_text(encoding="utf-8"))
+    )
+    # Written by the app at run time, never shipped.
+    named -= {"config.json"}
+
+    assert packed, "no packed files found in ci.yml"
+    assert all((ROOT / name).exists() for name in packed)
+    assert "settings.example.json" in named
+    assert {name for name in named if (ROOT / name).is_file()} <= packed
 
 
 def test_the_balance_check_really_catches_a_typo() -> None:

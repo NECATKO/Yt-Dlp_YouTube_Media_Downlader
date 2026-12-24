@@ -213,6 +213,21 @@ class TestSchemaMigration:
         assert json.dumps(cfg, sort_keys=True) == once
         assert notes == []
 
+    def test_a_first_launch_has_nothing_to_migrate(self, tmp_path: Path) -> None:
+        """No config.json yet: the version is set, but no update of an old file is reported."""
+        cfg = load_config(tmp_path / "config.json")
+
+        notes = migrate_config(cfg)
+
+        assert notes == []
+        assert cfg == {"config_version": CONFIG_VERSION}
+
+    def test_an_old_config_without_settings_is_still_reported(self) -> None:
+        cfg: dict[str, Any] = {"videos_dir": "/v", "music_dir": "/m"}
+
+        assert migrate_config(cfg)
+        assert cfg["config_version"] == CONFIG_VERSION
+
     def test_a_config_from_a_newer_version_is_not_downgraded(self) -> None:
         cfg = {"config_version": CONFIG_VERSION + 5, "settings": {"output": dict(LEGACY_TEMPLATES)}}
 

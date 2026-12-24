@@ -157,6 +157,11 @@ def migrate_config(cfg: dict[str, Any]) -> list[str]:
     Returns:
         A description of each change, empty when there was nothing to do.
     """
+    if not cfg:
+        # First launch (or an unreadable file, reported by load_config): there is no
+        # older configuration to bring up to date, so there is nothing to report.
+        cfg["config_version"] = CONFIG_VERSION
+        return []
     version = _version_of(cfg)
     if version > CONFIG_VERSION:
         return []
