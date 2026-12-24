@@ -44,6 +44,9 @@
   --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
 }
 
+/* A class that sets "display" would otherwise show what the page hides. */
+[hidden] { display: none !important; }
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -280,6 +283,7 @@ body {
 input[type="text"],
 input[type="url"],
 input[type="number"],
+textarea,
 select {
   width: 100%;
   padding: 9px 12px;
@@ -293,7 +297,7 @@ select {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
-input:focus, select:focus {
+input:focus, textarea:focus, select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-bg);
 }
@@ -303,7 +307,14 @@ input:focus, select:focus {
   gap: 8px;
 }
 
-.input-row input { flex: 1; }
+.input-row input, .input-row textarea { flex: 1; }
+.input-row .btn { align-self: flex-start; }
+
+textarea {
+  resize: vertical;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 
 .grid-2 {
   display: grid;
@@ -685,6 +696,22 @@ input:focus, select:focus {
   gap: 8px;
 }
 
+.file-result-card {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+
+.gif-result-card .btn-group,
+.file-result-card .btn-group { flex-wrap: wrap; }
+
+/* What only makes sense on the computer the server runs on. */
+body:not(.local-client) .local-only { display: none; }
+
 .gif-result-name {
   font-size: 13px;
   font-weight: 600;
@@ -836,8 +863,6 @@ input:focus, select:focus {
   place-items: center;
   padding: 20px;
 }
-.modal[hidden] { display: none; }
-
 .modal-backdrop {
   position: absolute;
   inset: 0;

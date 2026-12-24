@@ -19,7 +19,17 @@ function element(name) {
       innerHTML: "",
       className: "",
       value: "",
-      classList: { add() {}, remove() {}, toggle() {} },
+      checked: false,
+      disabled: false,
+      classes: new Set(),
+      classList: {
+        add: (c) => elements.get(name).classes.add(c),
+        remove: (c) => elements.get(name).classes.delete(c),
+        toggle: (c, on) => elements.get(name).classes[on ? "add" : "delete"](c),
+      },
+      requestSubmit() {
+        this.submits = (this.submits || 0) + 1;
+      },
       addEventListener: (type, fn) => (handlers[type] = fn),
       setAttribute() {},
       getAttribute: () => "token",
@@ -31,6 +41,16 @@ function element(name) {
   return elements.get(name);
 }
 
+const modeCards = ["mp4", "mp3", "gif", "archive"].map((mode) => {
+  const card = element(`card-${mode}`);
+  card.dataset.mode = mode;
+  return card;
+});
+// As index.html has them.
+element("#dl-profile").value = "compatibility";
+element("#dl-container").value = "mkv";
+element("#dl-container-wrap").hidden = true;
+
 const documentHandlers = {};
 const windowHandlers = {};
 const document = {
@@ -38,7 +58,7 @@ const document = {
   body: element("body"),
   documentElement: element("html"),
   querySelector: element,
-  querySelectorAll: () => [],
+  querySelectorAll: (sel) => (sel === "#dl-mode-grid .mode-card" ? modeCards : []),
   addEventListener: (type, fn) => (documentHandlers[type] = fn),
 };
 const window = { addEventListener: (type, fn) => (windowHandlers[type] = fn) };
@@ -58,9 +78,21 @@ class EventSource {
   }
 }
 
-const server = { online: true, jobs: [] };
-async function fetch(path) {
+const server = { online: true, jobs: [], posts: [], refuse: {}, status: null };
+async function fetch(path, options = {}) {
   if (!server.online) throw new TypeError("Failed to fetch");
+  if (options.method === "POST") {
+    const asked = JSON.parse(options.body);
+    server.posts.push({ path, ...asked });
+    await settle();
+    const error = server.refuse[asked.url];
+    if (error) return { ok: false, status: 400, json: async () => ({ error }) };
+    const id = `job${server.posts.length}`;
+    return { ok: true, status: 202, json: async () => ({ job: { id } }) };
+  }
+  if (path === "/api/status" && server.status) {
+    return { ok: true, status: 200, json: async () => server.status };
+  }
   const body = path === "/api/jobs" ? { jobs: server.jobs } : path === "/api/gifs" ? { gifs: [] } : {};
   return { ok: path === "/api/jobs" || path === "/api/gifs", status: 500, json: async () => body };
 }
@@ -76,11 +108,17 @@ async function elapse() {
   await settle();
 }
 
+const storage = new Map();
+const localStorage = {
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, String(value)),
+};
+
 new Function(
   "document", "window", "localStorage", "navigator", "EventSource", "fetch",
   "setTimeout", "clearTimeout", "setInterval", "confirm", source
 )(
-  document, window, { getItem: () => null, setItem() {} }, {}, EventSource, fetch,
+  document, window, localStorage, {}, EventSource, fetch,
   (fn) => timers.push(fn), () => {}, (fn) => (poll = fn), () => true
 );
 
@@ -100,7 +138,169 @@ async function boot(jobs) {
   await settle();
 }
 
+async function submit(text) {
+  element("#dl-url").value = text;
+  const done = element("#download-form").handlers.submit({ preventDefault() {} });
+  await done;
+  await settle();
+}
+// A click on a button of a list whose rows are drawn as HTML.
+const click = (list, dataset) =>
+  element(list).handlers.click({ target: { closest: (sel) => (sel in dataset ? { dataset: dataset[sel] } : null) } });
+const media = (filename, more = {}) => ({
+  kind: "media", filename, output: `/v/${filename}`, size_bytes: 2 * 1024 * 1024,
+  url: "/api/jobs/a/files/0", download_url: "/api/jobs/a/files/0?download=1", ...more,
+});
+
 const scenarios = {
+  async severalLinks() {
+    await boot([]);
+    await submit(" https://a/1\nhttps://a/2  https://a/3\n\nhttps://a/1 ");
+    report({ posts: server.posts, box: element("#dl-url").value, open: openStreams() });
+  },
+  async refusedLink() {
+    await boot([]);
+    server.refuse["https://bad/<2>"] = "It is a whole list";
+    await submit("https://a/1\nhttps://bad/<2>");
+    const seen = {
+      box: element("#dl-url").value,
+      refused: element("#dl-refused").innerHTML,
+      hidden: element("#dl-refused").hidden,
+      open: openStreams(),
+    };
+    await submit("https://a/3");
+    report({ ...seen, hiddenAfterNextTry: element("#dl-refused").hidden });
+  },
+  async doubleSubmit() {
+    await boot([]);
+    element("#dl-url").value = "https://a/1";
+    const press = () => element("#download-form").handlers.submit({ preventDefault() {} });
+    await Promise.all([press(), press()]);
+    report({ posts: server.posts.length, disabledAfter: element("#dl-submit").disabled });
+  },
+  async enterKey() {
+    await boot([]);
+    const prevented = [];
+    for (const shiftKey of [false, true]) {
+      let stopped = false;
+      element("#dl-url").handlers.keydown({ key: "Enter", shiftKey, preventDefault: () => (stopped = true) });
+      prevented.push(stopped);
+    }
+    report({ submitted: element("#download-form").submits, prevented });
+  },
+  async remember() {
+    storage.set("ytdlp_choices", JSON.stringify({ mode: "mp4", profile: "quality", container: "mkv" }));
+    await boot([]);
+    const containerHidden = element("#dl-container-wrap").hidden;
+    element("#dl-container").value = "mp4";
+    element("#dl-container").handlers.change({ target: element("#dl-container") });
+    await submit("https://a/1");
+    report({ saved: JSON.parse(storage.get("ytdlp_choices")), post: server.posts[0], containerHidden });
+  },
+  async rememberMode() {
+    await boot([]);
+    element("card-mp3").handlers.click();
+    // The next visit.
+    element("card-mp4").handlers.click();
+    storage.set("ytdlp_choices", JSON.stringify({ mode: "mp3" }));
+    await boot([]);
+    await submit("https://a/1");
+    report({
+      mode: server.posts[0].mode,
+      audioHidden: element("#opts-mp3").hidden,
+      videoHidden: element("#opts-mp4").hidden,
+    });
+  },
+  async wholeListNotRemembered() {
+    await boot([]);
+    element("#dl-playlist-mp4").checked = true;
+    element("#dl-profile").handlers.change({ target: element("#dl-profile") });
+    element("#dl-playlist-mp4").checked = false;
+    await boot([]);
+    await submit("https://a/1");
+    report({ playlist_all: server.posts[0].playlist_all });
+  },
+  async damagedMemory() {
+    storage.set("ytdlp_choices", JSON.stringify({ mode: "exe", profile: 7, container: null }));
+    await boot([]);
+    storage.set("ytdlp_choices", "{");
+    await boot([]);
+    await submit("https://a/1");
+    report({ mode: server.posts[0].mode, profile: server.posts[0].mp4_profile });
+  },
+  async resultCard() {
+    await boot([job("a", "completed")]);
+    scenarios.show(job("a", "completed", { output_files: [media("<b>.mp4")], outputs_left_out: 3 }));
+    const html = element("#job-outputs").innerHTML;
+    await click("#job-outputs", { "[data-reveal]": { reveal: "/api/jobs/a/files/0/reveal" } });
+    await settle();
+    report({ html, posts: server.posts.map((p) => p.path) });
+  },
+  async gifCard() {
+    await boot([job("a", "completed")]);
+    const gif = { kind: "gif", filename: "x.gif", output: "/v/x.gif", url: "/api/gifs/x.gif", download_url: "/api/gifs/x.gif?download=1" };
+    scenarios.show(job("a", "completed", { output_files: [gif] }));
+    report({ html: element("#job-outputs").innerHTML });
+  },
+  // Draw a job as the history would: the last stream, or a new one, sends it.
+  show(record) {
+    if (!openStreams().length) {
+      element("#job-history").handlers.click({
+        target: { closest: (sel) => (sel === ".history-item" ? { dataset: { jobId: record.id } } : null) },
+      });
+    }
+    last().send({ type: "snapshot", job: record });
+  },
+  async localOnly() {
+    const settings = {
+      video: {}, audio: { audio_format: "mp3" }, gif: {}, download: {}, notifications: {},
+    };
+    const status = (local_client) => ({
+      version: "1", tools: {}, folders: {}, settings, allow_lan: true, local_client,
+    });
+    const seen = [];
+    for (const local of [true, false]) {
+      server.status = status(local);
+      await boot([]);
+      seen.push(element("body").classes.has("local-client"));
+    }
+    report({ here: seen[0], phone: seen[1] });
+  },
+  async retry() {
+    await boot([job("a", "running")]);
+    const offered = [];
+    const show = (record) => {
+      scenarios.show(record);
+      offered.push(!element("#retry-job-btn").hidden);
+    };
+    show(job("a", "running", { can_retry: false }));
+    show(job("a", "failed", { can_retry: true }));
+    await element("#retry-job-btn").handlers.click();
+    await settle();
+    const open = openStreams();
+    scenarios.show(job("job1", "running", { can_retry: false }));
+    offered.push(!element("#retry-job-btn").hidden);
+    report({ offered, posts: server.posts.map((p) => p.path), open });
+  },
+  // Looking at an old result while another job runs: the poll must not take it away.
+  async pinned() {
+    await boot([job("b", "running"), job("a", "completed")]);
+    element("#job-history").handlers.click({
+      target: { closest: (sel) => (sel === ".history-item" ? { dataset: { jobId: "a" } } : null) },
+    });
+    last().send({ type: "snapshot", job: job("a", "completed") });
+    await elapse();
+    const looking = openStreams();
+    // A new download is followed again.
+    await submit("https://a/1");
+    last().send({ type: "done", job: job("job1", "completed") });
+    await settle();
+    report({ looking, after: openStreams() });
+  },
+  async between() {
+    await boot([job("c", "queued"), job("b", "queued"), job("a", "completed")]);
+    report({ open: openStreams() });
+  },
   // The connection drops while the job goes on.
   async drop() {
     await boot([job("a", "running")]);

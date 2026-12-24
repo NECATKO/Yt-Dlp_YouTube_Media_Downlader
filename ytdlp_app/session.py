@@ -6,7 +6,6 @@ download process coordination.
 
 from __future__ import annotations
 
-import re
 import shutil
 from datetime import datetime
 from enum import IntEnum
@@ -69,7 +68,7 @@ from .playlist import (
 )
 from .preflight import ListingStatus, confirm_disk_space, format_size, guarded_listing
 from .redact import redact_secrets, register_proxy
-from .run_notes import read_run_notes
+from .run_notes import failure_reason, read_run_notes
 from .settings import AppSettings
 from .system import (
     MIN_YTDLP_VERSION,
@@ -169,59 +168,7 @@ class InteractiveSession:
 
     def analyze_log_for_error(self, log_path: Path) -> str:
         """Read the log to find a user-friendly error cause."""
-        if not log_path.exists():
-            return t("error_log_missing")
-
-        try:
-            # yt-dlp redraws its progress bar with bare carriage returns and
-            # run_cmd_tee writes them through verbatim, so splitting on "\n"
-            # alone (or letting universal newlines treat "\r" as a terminator)
-            # buries the real error under hundreds of progress fragments.
-            raw = log_path.read_text(encoding="utf-8", errors="replace")
-            lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
-
-            # Classify on the diagnostic lines rather than a positional window:
-            # a long download can push the real error thousands of progress
-            # fragments back from the end of the file.
-            failures = [ln for ln in lines if "ERROR:" in ln or "WARNING:" in ln]
-            content = "\n".join(failures or lines[-200:])
-
-            if "is not a valid URL" in content:
-                return t("error_invalid_url")
-            # Checked before "Video unavailable": yt-dlp reports a copyright
-            # takedown as an unavailable video with the reason appended, and the
-            # specific cause is the more useful message.
-            if "copyright" in content.lower():
-                return t("error_copyright")
-            if "Video unavailable" in content:
-                return t("error_unavailable")
-            if "Private video" in content:
-                return t("error_private")
-            if "members-only" in content or "members only" in content:
-                return t("error_members_only")
-            if "HTTP Error 403" in content:
-                return t("error_forbidden")
-            if "Sign in to confirm your age" in content:
-                return t("error_age_restricted")
-            if "Unsupported URL" in content:
-                return t("error_unsupported_url")
-            if "not available in your country" in content or "geo restricted" in content.lower():
-                return t("error_region_blocked")
-            if (
-                "Name or service not known" in content
-                or "Temporary failure in name resolution" in content
-            ):
-                return t("error_network")
-
-            # Nothing matched a known cause: quote the last raw ERROR verbatim.
-            for line in reversed(failures):
-                if "ERROR:" in line:
-                    detail = line.split("ERROR:", 1)[1].strip()
-                    return t("error_details", detail=detail)
-
-            return t("error_download_generic")
-        except Exception:
-            return t("error_log_unreadable")
+        return failure_reason(log_path)
 
     def handle_error(self, log_path: Path | None) -> bool:
         """Display a friendly error message and ask to continue.

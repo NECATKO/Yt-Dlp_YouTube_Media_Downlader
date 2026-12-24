@@ -99,6 +99,7 @@
   "profile_quality_short": "Quality",
   "download_failed": "Download Failed",
   "error_reason": "Reason: {reason}",
+  "error_reason_item": "Reason for the last one ({ident}): {reason}",
   "error_log_hint": "For technical details, check the log file:",
   "error_system": "An unexpected system error occurred.",
   "error_log_missing": "Unknown error (log file not found).",
@@ -107,7 +108,7 @@
   "error_download_generic": "An unexpected error occurred during the download.",
   "error_forbidden": "Access denied (HTTP 403). The site might be blocking the downloader.",
   "error_unsupported_url": "This URL format is not supported.",
-  "error_details": "Error details: {detail}",
+  "error_details": "{detail}",
   "playlist_fetch_failed": "Could not fetch the playlist entries; the result summary cannot name the items that fail.",
   "playlist_fetch_failed_log": "Failed to fetch the playlist entries",
   "playlist_fetch_failed_detail": "Could not fetch playlist JSON.\nreturncode={rc}\nstderr:\n{stderr}",
@@ -218,5 +219,9 @@
   "gif_invalid_range": "End time must be greater than start time.",
   "info_gif_options": "GIF options:",
   "web_starting": "Starting Web GUI at {url} (press Ctrl+C to stop)...",
-  "web_stopped": "Web GUI stopped."
+  "web_stopped": "Web GUI stopped.",
+  "web_already_running": "The Web GUI is already running at {url}",
+  "web_running_without_lan": "The Web GUI is already running at {url}, without phone access. Stop it first (the power button at the top of the page, or Ctrl+C where it was started), then start it with --lan again.",
+  "web_running_pin_hint": "Phone access is on. Its code and QR code are behind the phone button at the top of the page.",
+  "web_running_pin_ignored": "--pin was not applied: it only counts when the Web GUI starts."
 }

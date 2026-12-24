@@ -249,7 +249,7 @@ class TestMaxHeight:
         assert settings.video.max_height is None
         assert settings.archive.max_height == 1080
 
-    @pytest.mark.parametrize("value", [1080, 1440, 2160, None])
+    @pytest.mark.parametrize("value", [720, 1080, 1440, 2160, None])
     def test_the_offered_caps_are_accepted(self, value: int | None) -> None:
         settings = AppSettings.from_dict(
             {"video": {"max_height": value}, "archive": {"max_height": value}}
@@ -257,7 +257,7 @@ class TestMaxHeight:
         assert settings.video.max_height == value
         assert settings.archive.max_height == value
 
-    @pytest.mark.parametrize("bad", [720, "1080", True, 1080.5, [], 0, -1080])
+    @pytest.mark.parametrize("bad", [480, "720", True, 1080.5, [], 0, -1080])
     def test_anything_else_falls_back_to_the_default(self, bad: object) -> None:
         settings = AppSettings.from_dict(
             {"video": {"max_height": bad}, "archive": {"max_height": bad}}

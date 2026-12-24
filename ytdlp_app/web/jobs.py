@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..evidence import MediaIndex, locate
+from ..evidence import EvidenceStatus, MediaIndex, locate
 from ..exceptions import ValidationError
 from ..exec import BAN_RETURN_CODE, run_capture, run_cmd_tee
 from ..gif import (
@@ -59,7 +59,7 @@ from ..preflight import (
     guarded_listing,
 )
 from ..redact import redact_secrets, register_proxy
-from ..run_notes import read_run_notes
+from ..run_notes import failure_reason, item_failure_reason, read_run_notes
 from ..system import (
     MIN_YTDLP_VERSION,
     deno_available,
@@ -76,6 +76,7 @@ from ..yt_dlp import CommandBuilder
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ..evidence import Evidence
     from ..gif import VideoInfo
     from ..models import AppPaths, UserConfig
     from ..settings import AppSettings, NotificationSettings
@@ -85,6 +86,12 @@ _PALETTE_SHARE = 0.25
 
 #: Maximum number of log lines retained in memory per job.
 _MAX_JOB_LOGS = 500
+
+#: Most files of a download offered on the page; a channel can have thousands.
+_MAX_OUTPUT_FILES = 50
+
+#: How a job must have ended for a retry to make sense.
+_RETRY_STATUSES = frozenset({"partial", "failed", "banned", "cancelled"})
 
 #: Matches yt-dlp progress percentages such as "[download]  42.5% of ...".
 _YTDLP_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
@@ -125,6 +132,19 @@ def _safe_stem(name: str) -> str:
     return cleaned[:140] if cleaned else "video"
 
 
+@dataclass(frozen=True, slots=True)
+class DownloadRequest:
+    """What a download job was asked for, kept so that it can be asked for again."""
+
+    raw_url: str
+    mode: DownloadMode
+    playlist_all: bool = False
+    mp4_profile: ProfileChoice = ProfileChoice.COMPATIBILITY
+    remux_container: ContainerChoice = ContainerChoice.MKV
+    gif_options: GifOptions | None = None
+    allow_long_gif: bool = False
+
+
 @dataclass
 class JobRecord:
     """State and output history for a single Web GUI background job."""
@@ -145,7 +165,15 @@ class JobRecord:
     error: str | None = None
     log_path: str | None = None
     output_files: list[dict[str, Any]] = field(default_factory=list)
+    #: Finished files that are not in output_files, because there are too many.
+    outputs_left_out: int = 0
+    #: None for a job that cannot be asked for again.
+    request: DownloadRequest | None = field(default=None, repr=False)
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    @property
+    def can_retry(self) -> bool:
+        return self.request is not None and self.status in _RETRY_STATUSES
 
     def to_dict(self, *, include_logs: bool = True) -> dict[str, Any]:
         """Serialize job state for JSON responses."""
@@ -164,6 +192,8 @@ class JobRecord:
             "error": self.error,
             "log_path": self.log_path,
             "output_files": list(self.output_files),
+            "outputs_left_out": self.outputs_left_out,
+            "can_retry": self.can_retry,
         }
         if include_logs:
             data["logs"] = list(self.logs)
@@ -319,10 +349,26 @@ def _refuse_long_gif(info: VideoInfo | None, options: GifOptions) -> None:
 
 def _gif_output_payload(result: GifResult) -> dict[str, Any]:
     data = result.to_dict()
+    data["kind"] = "gif"
     encoded = urllib.parse.quote(result.output.name)
     data["url"] = f"/api/gifs/{encoded}"
     data["download_url"] = f"/api/gifs/{encoded}?download=1"
     return data
+
+
+def _media_output_payload(job_id: str, number: int, path: Path) -> dict[str, Any]:
+    url = f"/api/jobs/{job_id}/files/{number}"
+    size: int | None = None
+    with contextlib.suppress(OSError):
+        size = path.stat().st_size
+    return {
+        "kind": "media",
+        "filename": path.name,
+        "output": str(path),
+        "size_bytes": size,
+        "url": url,
+        "download_url": f"{url}?download=1",
+    }
 
 
 class JobManager:
@@ -467,6 +513,35 @@ class JobManager:
         with self._lock:
             job = self._jobs.get(job_id)
             return job.to_dict(include_logs=True) if job else None
+
+    def output_path(self, job_id: str, number: int) -> Path | None:
+        """The path of a job's output file ``number``, or None if it has no such file."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or number >= len(job.output_files):
+                return None
+            return Path(job.output_files[number]["output"])
+
+    def retry_request(self, job_id: str) -> DownloadRequest | None:
+        """What a retry of this job would ask for, or None if it cannot be retried."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.request if job is not None and job.can_retry else None
+
+    def retry(
+        self, job_id: str, *, config: UserConfig, paths: AppPaths, settings: AppSettings
+    ) -> JobRecord:
+        """Start a new job for what an unsuccessful one was asked, with today's settings.
+
+        What the first one finished is in the download archive and is not fetched again.
+
+        Raises:
+            ValidationError: The job cannot be retried.
+        """
+        request = self.retry_request(job_id)
+        if request is None:
+            raise ValidationError("This job cannot be retried.")
+        return self._start_request(request, config=config, paths=paths, settings=settings)
 
     def cancel_job(self, job_id: str) -> bool:
         with self._lock:
@@ -625,6 +700,7 @@ class JobManager:
         summary: list[dict[str, str]] | None = None,
         error: str | None = None,
         output_files: list[dict[str, Any]] | None = None,
+        outputs_left_out: int = 0,
         notifications: NotificationSettings | None = None,
     ) -> None:
         notify_event: NotificationEvent | None = None
@@ -644,6 +720,7 @@ class JobManager:
                 job.error = redact_secrets(error)
             if output_files is not None:
                 job.output_files = output_files
+                job.outputs_left_out = outputs_left_out
             payload = {"type": "done", "job": job.to_dict(include_logs=False)}
             self._broadcast_terminal_locked(job_id, payload)
             self._subscribers.pop(job_id, None)
@@ -670,9 +747,11 @@ class JobManager:
         if notifications is not None and notify_event is not None:
             notify_async(notifications, notify_event)
 
-    def _create_job(self, kind: str, mode: str, title: str) -> JobRecord:
+    def _create_job(
+        self, kind: str, mode: str, title: str, request: DownloadRequest | None = None
+    ) -> JobRecord:
         job_id = uuid.uuid4().hex[:12]
-        job = JobRecord(id=job_id, kind=kind, mode=mode, title=title)
+        job = JobRecord(id=job_id, kind=kind, mode=mode, title=title, request=request)
         with self._lock:
             self._jobs[job_id] = job
             self._order.append(job_id)
@@ -809,24 +888,44 @@ class JobManager:
         Raises:
             ValidationError: The request cannot be run as asked.
         """
-        url = validate_url(raw_url)
+        request = DownloadRequest(
+            raw_url=raw_url,
+            mode=mode,
+            playlist_all=playlist_all,
+            mp4_profile=mp4_profile,
+            remux_container=remux_container,
+            gif_options=gif_options,
+            allow_long_gif=allow_long_gif,
+        )
+        return self._start_request(request, config=config, paths=paths, settings=settings)
+
+    def _start_request(
+        self,
+        request: DownloadRequest,
+        *,
+        config: UserConfig,
+        paths: AppPaths,
+        settings: AppSettings,
+    ) -> JobRecord:
+        mode = request.mode
+        url = validate_url(request.raw_url)
         if mode == DownloadMode.GIF:
             if not is_single_video_url_for_gif(url):
                 raise ValidationError(
                     "GIF mode takes a single video. Enter the URL of one video, "
                     "not a playlist or a channel."
                 )
-            opts = gif_options or GifOptions.from_settings(settings.gif)
+            opts = request.gif_options or GifOptions.from_settings(settings.gif)
             opts.validate()
-            if not allow_long_gif:
+            if not request.allow_long_gif:
                 _refuse_long_gif(None, opts)
         else:
             opts = None
             channel_archive = mode == DownloadMode.ARCHIVE and is_channel_url(url)
-            if is_whole_list_url(url) and not playlist_all and not channel_archive:
+            if is_whole_list_url(url) and not request.playlist_all and not channel_archive:
                 raise ValidationError(t("playlist_refused"))
 
-        job = self._create_job("download", str(mode), url)
+        job = self._create_job("download", str(mode), url, request)
 
         def worker() -> None:
             refresh_tool_cache()
@@ -875,7 +974,7 @@ class JobManager:
                     job,
                     url=url,
                     options=opts,
-                    allow_long=allow_long_gif,
+                    allow_long=request.allow_long_gif,
                     config=config,
                     paths=paths,
                     settings=settings,
@@ -888,9 +987,9 @@ class JobManager:
                     config=config,
                     paths=paths,
                     settings=settings,
-                    playlist_all=playlist_all,
-                    mp4_profile=mp4_profile,
-                    remux_container=remux_container,
+                    playlist_all=request.playlist_all,
+                    mp4_profile=request.mp4_profile,
+                    remux_container=request.remux_container,
                 )
 
         self._spawn(job.id, worker, settings.notifications)
@@ -980,13 +1079,16 @@ class JobManager:
             if not downloaded:
                 # A clean exit with nothing downloaded: the length filter skipped it.
                 skipped = rc == 0 and max_duration is not None
+                failure = "No video file was downloaded to convert into a GIF."
+                if rc != 0:
+                    failure += " " + t("error_reason", reason=failure_reason(log_path))
                 self._finish_job(
                     job.id,
                     status="failed",
                     stage="Failed",
                     error=t("gif_long_not_downloaded", seconds=LONG_GIF_SECONDS)
                     if skipped
-                    else "No video file was downloaded to convert into a GIF.",
+                    else failure,
                     notifications=settings.notifications,
                 )
                 return
@@ -1235,18 +1337,47 @@ class JobManager:
             expected_ids = [single_id] if single_id else None
 
         media = MediaIndex([targets.base_dir])
+        present: dict[str, Path] = {}
+
+        def look(ident: str, recorded: Path | None) -> EvidenceStatus:
+            found: Evidence = locate(ident, recorded, mode=mode, index=media)
+            if found.status is EvidenceStatus.PRESENT and found.path is not None:
+                present[ident] = found.path
+            return found.status
+
+        archive_after = read_archive_ids(targets.archive_path)
         outcome = evaluate(
             stage_codes=report.codes,
             archive_before=archive_before,
-            archive_after=read_archive_ids(targets.archive_path),
+            archive_after=archive_after,
             manifest=read_manifest(cmd_builder.manifest_path),
             expected_ids=expected_ids,
             banned=report.banned,
             cancelled=report.cancelled,
-            locate=lambda ident, path: locate(ident, path, mode=mode, index=media).status,
+            locate=look,
             notes=read_run_notes(log_path, entries, single=not is_playlist),
         )
         summary = [{"kind": kind, "text": text} for kind, text in describe(outcome)]
+        reason = None
+        if outcome.failed and is_playlist:
+            last = item_failure_reason(log_path, outcome.failed)
+            if last is not None:
+                reason = t("error_reason_item", ident=last[0], reason=last[1])
+        elif outcome.failed or outcome.failed_unknown:
+            reason = t("error_reason", reason=failure_reason(log_path))
+        if reason is not None:
+            # Right after the headline: a notification shows the first three lines only.
+            summary.insert(1, {"kind": "warn", "text": reason})
+
+        # What this run brought first, each part in the order of the list.
+        known_before = set(archive_before)
+        order = {ident: place for place, ident in enumerate(expected_ids or ())}
+        files = [
+            present[ident]
+            for ident in sorted(
+                present, key=lambda i: (i in known_before, order.get(i, len(order)))
+            )
+        ]
         status_map = {
             RunStatus.SUCCESS: ("completed", "Completed"),
             RunStatus.PARTIAL: ("partial", "Finished with problems"),
@@ -1263,5 +1394,10 @@ class JobManager:
             error=summary[0]["text"]
             if outcome.status in (RunStatus.FAILED, RunStatus.BANNED)
             else None,
+            output_files=[
+                _media_output_payload(job.id, number, path)
+                for number, path in enumerate(files[:_MAX_OUTPUT_FILES])
+            ],
+            outputs_left_out=max(0, len(files) - _MAX_OUTPUT_FILES),
             notifications=settings.notifications,
         )

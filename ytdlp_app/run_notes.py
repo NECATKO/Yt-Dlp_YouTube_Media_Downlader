@@ -1,7 +1,9 @@
 """Why a run left items out, read from its log.
 
 The archive and the files say which items are done (see outcome.py), but not why the rest
-are not. Two reasons are nobody's failure and would otherwise fail a playlist for ever: a
+are not: failure_reason() and item_failure_reason() put the cause in words for the user.
+
+Two reasons are nobody's failure and would otherwise fail a playlist for ever: a
 video that YouTube does not hand out (private, deleted, members-only...), and a stream
 that is still live or only announced. Everything else stays a failure.
 """
@@ -14,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from .exec import detect_ban_signal
 from .i18n import t
+from .redact import redact_secrets
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -101,3 +104,90 @@ def read_run_notes(
             if key is not None and not single:
                 unavailable[failed["id"]] = t(key)
     return RunNotes(tuple(dict.fromkeys(postponed)), unavailable)
+
+
+def _classify(diagnostics: str) -> str | None:
+    """The message for a known cause named in ``diagnostics``, or None."""
+    low = diagnostics.lower()
+    if "is not a valid URL" in diagnostics:
+        return t("error_invalid_url")
+    # Checked before "Video unavailable": yt-dlp reports a copyright takedown as an
+    # unavailable video with the reason appended, and the specific cause is the more
+    # useful message.
+    if "copyright" in low:
+        return t("error_copyright")
+    if "Video unavailable" in diagnostics:
+        return t("error_unavailable")
+    if "Private video" in diagnostics:
+        return t("error_private")
+    if "members-only" in diagnostics or "members only" in diagnostics:
+        return t("error_members_only")
+    if "HTTP Error 403" in diagnostics:
+        return t("error_forbidden")
+    if "Sign in to confirm your age" in diagnostics:
+        return t("error_age_restricted")
+    if "Unsupported URL" in diagnostics:
+        return t("error_unsupported_url")
+    if "not available in your country" in diagnostics or "geo restricted" in low:
+        return t("error_region_blocked")
+    if (
+        "Name or service not known" in diagnostics
+        or "Temporary failure in name resolution" in diagnostics
+    ):
+        return t("error_network")
+    return None
+
+
+def _quote(error_line: str) -> str:
+    detail = error_line.split("ERROR:", 1)[1].strip()
+    return t("error_details", detail=redact_secrets(detail))
+
+
+def _read_lines(log_path: Path) -> list[str]:
+    # yt-dlp redraws its progress bar with bare carriage returns and run_cmd_tee writes
+    # them through verbatim, so splitting on "\n" alone (or letting universal newlines
+    # treat "\r" as a terminator) buries the real error under hundreds of progress
+    # fragments.
+    raw = log_path.read_text(encoding="utf-8", errors="replace")
+    return [line.strip() for line in re.split(r"[\r\n]+", raw) if line.strip()]
+
+
+def failure_reason(log_path: Path) -> str:
+    """Why a run failed, in words for the user, read from its log."""
+    if not log_path.exists():
+        return t("error_log_missing")
+    try:
+        lines = _read_lines(log_path)
+        # Classify on the diagnostic lines rather than a positional window: a long
+        # download can push the real error thousands of progress fragments back from the
+        # end of the file.
+        failures = [line for line in lines if "ERROR:" in line or "WARNING:" in line]
+        known = _classify("\n".join(failures or lines[-200:]))
+        if known is not None:
+            return known
+        # Nothing matched a known cause: quote the last raw ERROR verbatim.
+        for line in reversed(failures):
+            if "ERROR:" in line:
+                return _quote(line)
+        return t("error_download_generic")
+    except Exception:
+        return t("error_log_unreadable")
+
+
+def item_failure_reason(log_path: Path, ids: Iterable[str]) -> tuple[str, str] | None:
+    """The last of the items ``ids`` that the log gives an error for, and that error.
+
+    A playlist's log also names what is nobody's failure (a private video, say), so the
+    reason for the items that did fail is taken from their own lines only.
+    """
+    wanted = {f"] {ident}: ": ident for ident in ids}
+    try:
+        lines = _read_lines(log_path)
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if line.startswith("ERROR: ["):
+            for mark, ident in wanted.items():
+                if mark in line:
+                    return ident, _classify(line) or _quote(line)
+    return None

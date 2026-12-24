@@ -115,6 +115,7 @@ _JOB_STOP_TIMEOUT = 15.0
 _PIN_WINDOW_SECONDS = 300.0
 _TOOL_REFRESH_SECONDS = 15.0
 _IGNORED_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "cni", "flannel", "kube")
+_JOB_FILE_RE = re.compile(r"^/api/jobs/(\w+)/files/([0-9]{1,4})(/reveal)?$")
 _IP_ADDR_RE = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/\d+")
 
 _PIN_PAGE_HTML = """<!doctype html>
@@ -700,6 +701,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
             expected = self.state.auth_cookie_value
         return secrets.compare_digest(morsel.value, expected)
 
+    def _status(self) -> dict[str, Any]:
+        """The status, and whether this client may use what only works on this computer."""
+        return {**self.state.status_payload(), "local_client": self._is_local_client()}
+
     def _require_auth(self) -> bool:
         if self._is_authenticated():
             return True
@@ -878,11 +883,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/status":
-            self._send_json(HTTPStatus.OK, self.state.status_payload())
+            self._send_json(HTTPStatus.OK, self._status())
             return
 
         if path == "/api/settings":
-            self._send_json(HTTPStatus.OK, self.state.status_payload())
+            self._send_json(HTTPStatus.OK, self._status())
             return
 
         if path == "/api/jobs":
@@ -892,6 +897,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/jobs/") and path.endswith("/events"):
             job_id = path[len("/api/jobs/") : -len("/events")].strip("/")
             self._handle_job_events(job_id)
+            return
+
+        job_file = _JOB_FILE_RE.match(path)
+        if job_file and not job_file[3]:
+            # The number stands for a path the job recorded; the client never names one.
+            output = self.state.jobs.output_path(job_file[1], int(job_file[2]))
+            if output is None:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "File not found"})
+                return
+            self._serve_file(output, download=query.get("download", ["0"])[0] == "1")
             return
 
         if path.startswith("/api/jobs/"):
@@ -1009,6 +1024,15 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job not found"})
                 return
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path.startswith("/api/jobs/") and path.endswith("/retry"):
+            self._handle_retry(path[len("/api/jobs/") : -len("/retry")].strip("/"))
+            return
+
+        job_file = _JOB_FILE_RE.match(path)
+        if job_file and job_file[3]:
+            self._handle_reveal(job_file[1], int(job_file[2]))
             return
 
         if path == "/api/settings":
@@ -1229,6 +1253,66 @@ class _RequestHandler(BaseHTTPRequestHandler):
             keep_source=keep_source,
         )
 
+    def _may_download_from(self, raw_url: str) -> bool:
+        """Whether this client may have ``raw_url`` downloaded; answers the request if not."""
+        if self._is_local_client():
+            return True
+        try:
+            checked_url = validate_url(raw_url)
+        except ValidationError as ex:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
+            return False
+        if _blocked_remote_target(checked_url):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {
+                    "error": (
+                        "Remote clients may not download from local or private network addresses."
+                    )
+                },
+            )
+            return False
+        return True
+
+    def _handle_retry(self, job_id: str) -> None:
+        if self.state.jobs.get_job(job_id) is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+            return
+        request = self.state.jobs.retry_request(job_id)
+        if request is None:
+            self._send_json(HTTPStatus.CONFLICT, {"error": "This job cannot be retried."})
+            return
+        if not self._may_download_from(request.raw_url):
+            return
+        with self.state.lock:
+            config = self.state.user_config
+            settings = self.state.settings
+            paths = self.state.paths
+        try:
+            job = self.state.jobs.retry(job_id, config=config, paths=paths, settings=settings)
+        except ValidationError as ex:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
+            return
+        self._send_json(HTTPStatus.ACCEPTED, {"job": job.to_dict(include_logs=False)})
+
+    def _handle_reveal(self, job_id: str, number: int) -> None:
+        if not self._is_local_client():
+            self._send_json(
+                HTTPStatus.FORBIDDEN, {"error": "Folders only open on the computer itself."}
+            )
+            return
+        output = self.state.jobs.output_path(job_id, number)
+        if output is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "File not found"})
+            return
+        if not open_folder(output.parent):
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": f"The folder could not be opened: {output.parent}"},
+            )
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True})
+
     def _handle_start_download(self, body: dict[str, Any]) -> None:
         raw_url = str(body.get("url", "")).strip()
         mode_raw = str(body.get("mode", "mp4")).strip().lower()
@@ -1238,23 +1322,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown mode: {mode_raw!r}"})
             return
 
-        if not self._is_local_client():
-            try:
-                checked_url = validate_url(raw_url)
-            except ValidationError as ex:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
-                return
-            if _blocked_remote_target(checked_url):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {
-                        "error": (
-                            "Remote clients may not download from local or private "
-                            "network addresses."
-                        )
-                    },
-                )
-                return
+        if not self._may_download_from(raw_url):
+            return
 
         playlist_all = bool(body.get("playlist_all", False))
         profile_raw = str(body.get("mp4_profile", "compatibility")).strip().lower()
@@ -1477,7 +1546,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "issues": [
                     {"field": i.field, "problem": i.problem, "fallback": i.fallback} for i in issues
                 ],
-                "status": self.state.status_payload(),
+                "status": self._status(),
             },
         )
 
@@ -1558,19 +1627,62 @@ def open_url_in_browser(url: str) -> bool:
         return False
 
 
+def open_folder(folder: Path) -> bool:
+    """Show ``folder`` in the desktop's file manager; from WSL, in the Windows one."""
+    if not folder.is_dir():
+        return False
+    if sys.platform == "win32":
+        try:
+            os.startfile(folder)
+        except OSError:
+            return False
+        return True
+    command: list[str] | None = None
+    explorer = shutil.which("explorer.exe") if _is_wsl() else None
+    if explorer:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            windows_path = subprocess.check_output(
+                ["wslpath", "-w", str(folder)], text=True, timeout=10
+            )
+            command = [explorer, windows_path.strip()]
+    if command is None:
+        opener = shutil.which("xdg-open")
+        if opener is None:
+            return False
+        command = [opener, str(folder)]
+    try:
+        # In a session of its own: Ctrl+C in the server's terminal must not close it.
+        subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
 def is_gui_running(host: str, port: int, *, timeout: float = 0.5) -> bool:
     """Return True if a ytdlp_app Web GUI server is already answering on ``host:port``."""
+    return running_gui_status(host, port, timeout=timeout) is not None
+
+
+def running_gui_status(host: str, port: int, *, timeout: float = 0.5) -> dict[str, Any] | None:
+    """The status of the Web GUI server answering on ``host:port``, or None without one."""
     if port <= 0:
-        return False
+        return None
     url = f"http://{host}:{port}/api/status"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             if resp.status != HTTPStatus.OK:
-                return False
-            data = json.loads(resp.read(8192).decode("utf-8"))
-            return isinstance(data, dict) and "tools" in data and "version" in data
+                return None
+            data = json.loads(resp.read(_MAX_JSON_BYTES).decode("utf-8"))
     except (OSError, ValueError, urllib.error.URLError):
-        return False
+        return None
+    if isinstance(data, dict) and "tools" in data and "version" in data:
+        return data
+    return None
 
 
 @contextlib.contextmanager
@@ -1604,6 +1716,11 @@ def _stop_on_signals(server: _WebHTTPServer) -> Iterator[list[int]]:
             signal.signal(number, handler)
 
 
+def browser_address(host: str) -> str:
+    """The address to open for a server bound to ``host`` (loopback if to every interface)."""
+    return DEFAULT_HOST if host in ("0.0.0.0", "::", "") else host
+
+
 def serve_web_gui(
     state: WebAppState,
     *,
@@ -1618,7 +1735,7 @@ def serve_web_gui(
     When ``reuse_running`` is True and an instance is already listening on ``host:port``,
     opens that URL in the browser instead of spawning a duplicate server.
     """
-    local_check_host = DEFAULT_HOST if host in ("0.0.0.0", "::", "") else host
+    local_check_host = browser_address(host)
     if reuse_running and port > 0 and is_gui_running(local_check_host, port):
         url = f"http://{local_check_host}:{port}/"
         if callable(on_ready):
@@ -1631,7 +1748,7 @@ def serve_web_gui(
     raw_host, actual_port = server.server_address[:2]
     actual_host = raw_host.decode("ascii") if isinstance(raw_host, bytes | bytearray) else raw_host
     state.bound_port = int(actual_port)
-    browser_host = DEFAULT_HOST if actual_host in ("0.0.0.0", "::", "") else actual_host
+    browser_host = browser_address(actual_host)
     url = f"http://{browser_host}:{actual_port}/"
     if callable(on_ready):
         on_ready(url)

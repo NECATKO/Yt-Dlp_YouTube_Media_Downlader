@@ -134,3 +134,36 @@ class TestInstallShRecovery:
         assert result.returncode == 0, result.stdout + result.stderr
         assert not (folder / "runtime" / "python.old").exists()
         assert (folder / "runtime" / "python" / "bin" / "python3").exists()
+
+
+class TestRunGuiSh:
+    """The launcher only opens a running Web GUI itself when no option was given."""
+
+    def run(self, folder: Path, *args: str) -> tuple[str, str]:
+        """What it opened and how it started the app, with a GUI answering on the port."""
+        shutil.copy(ROOT / "run-gui.sh", folder / "run-gui.sh")
+        bin_dir = folder / "bin"
+        script(bin_dir / "curl", "exit 0\n")
+        script(bin_dir / "cmd.exe", f'echo "$@" >> "{folder}/opened"\n')
+        script(folder / "run.sh", f'echo "$@" >> "{folder}/started"\n')
+        subprocess.run(
+            ["bash", str(folder / "run-gui.sh"), *args],
+            env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+            cwd=folder,
+            timeout=60,
+            check=True,
+        )
+        return tuple(  # type: ignore[return-value]
+            (folder / name).read_text() if (folder / name).exists() else ""
+            for name in ("opened", "started")
+        )
+
+    def test_it_opens_the_running_one(self, folder: Path) -> None:
+        opened, started = self.run(folder)
+        assert "http://127.0.0.1:8765/" in opened
+        assert started == ""
+
+    def test_options_reach_the_app(self, folder: Path) -> None:
+        opened, started = self.run(folder, "--lan")
+        assert opened == ""
+        assert started == "gui --lan\n"

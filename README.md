@@ -6,7 +6,7 @@ A portable application that wraps yt-dlp and ffmpeg, with a console interface fo
 
 ## Features
 - **Fully portable (Windows, Linux)**: On first launch Python, yt-dlp, ffmpeg and Deno are downloaded *into the program folder*. No administrator rights, nothing installed on the system; copy the folder to a USB stick or another PC and it keeps working
-- **Browser-based local Web GUI**: Launch with `downloader.py gui` (or `bash run-gui.sh` / `Run_GUI.bat` / Desktop shortcut, or type `w` at the URL prompt). Zero extra dependencies, dark/light theme, drag-and-drop video trimming, live job progress & cancel (downloads run one at a time), animated GIF preview & gallery, archive repair, visual `config.json` settings editor, **PIN-protected phone access with QR code** (`--lan`, Tailscale/Wi-Fi), and **phone push notifications** (`ntfy` / `Telegram`)
+- **Browser-based local Web GUI**: Launch with `downloader.py gui` (or `bash run-gui.sh` / `Run_GUI.bat` / Desktop shortcut, or type `w` at the URL prompt). Zero extra dependencies, dark/light theme, drag-and-drop video trimming, several links at once, live job progress & cancel (downloads run one at a time), the reason of a failure with a Retry button, finished files to open in their folder or save to the phone, animated GIF preview & gallery, archive repair, visual `config.json` settings editor, **PIN-protected phone access with QR code** (`--lan`, Tailscale/Wi-Fi), and **phone push notifications** (`ntfy` / `Telegram`)
 - **Animated GIF converter**: Convert either a local video file or a downloaded video URL into a crisp 2-pass palette GIF (`palettegen` + `paletteuse`), with quality presets (*Small / Balanced / High*), custom FPS & width, and optional start–end trimming. A GIF over 60 seconds, or about 200 MB, is made only after you confirm it
 - **Interactive prompts**: Choose MP4/MP3/Archive/GIF mode, playlist vs single video, and quality profiles
 - **Honest results**: a run is judged by what it left behind (the download archive and the files), not by yt-dlp's exit code; you are told what was downloaded, what was already there, what failed and what is missing. A private or deleted video, or a stream that is still live, is named but does not make a playlist a failure
@@ -95,7 +95,7 @@ The app says so after a run that skipped items. To download something again, use
 Every command that changes an archive is a **preview until you add `--apply`** (in the menu: until you confirm), copies the archive to `archives/backups/<name>.<time>.bak` first, rewrites it atomically, leaves comment and blank lines alone, and never deletes anything else. To undo, copy the backup over the archive file. `downloader.py audit` with no option is a read-only report.
 
 ## Resolution limit and free space
-- **Resolution limit.** MP4 and archive downloads are capped by `settings.video.max_height` and `settings.archive.max_height` in `config.json` (`1080`, `1440`, `2160` or `null` for no cap). Defaults: archive 1080p, MP4 unlimited. The cap is applied to every video format selector (as `[height<=N]`, including the fallback). The compatibility MP4 profile never goes above 1080p.
+- **Resolution limit.** MP4 and archive downloads are capped by `settings.video.max_height` and `settings.archive.max_height` in `config.json` (`720`, `1080`, `1440`, `2160` or `null` for no cap). Defaults: archive 1080p, MP4 unlimited. The cap is applied to every video format selector (as `[height<=N]`, including the fallback). The compatibility MP4 profile never goes above 1080p.
 - **Free space.** Before a download starts, the disk that holds the target folder is checked. With less than 2 GB free you are warned and asked *Continue anyway / Cancel*; a download is never blocked, and a disk that cannot be measured is not a reason to stop.
 
 ## Network, proxy and privacy
@@ -164,7 +164,7 @@ Everything is in `config.json`, written with all its defaults on first launch; e
 | File | Description |
 |------|-------------|
 | `Run.bat` / `run.sh` | One-click start (Windows / Linux). Sets up or refreshes the portable runtime and launches the app; Both return the app's exit code; `Run.bat` waits for a key only when started without arguments, so `Run.bat audit ...` works in scripts. |
-| `Run_GUI.bat` / `run-gui.sh` | One-click Web GUI launcher (`yt-dlp Studio`). Opens the existing tab if already running on port 8765. Listens on `127.0.0.1` only; add `--lan` for PIN-protected phone access. |
+| `Run_GUI.bat` / `run-gui.sh` | One-click Web GUI launcher (`yt-dlp Studio`). Opens the existing tab if already running on port 8765. Listens on `127.0.0.1` only; add `--lan` for PIN-protected phone access (stop a running one first: it cannot be switched over, and the app says so). |
 | `install.ps1` / `install.sh` | Sets up the portable runtime in `runtime/`. Safe to rerun. |
 | `runtime.lock` | Pinned URLs and SHA-256 checksums of the portable Python, ffmpeg and Deno. |
 | `downloader.py` | Entry point that calls `ytdlp_app.app.run()`. Subcommands: `gui` (local Web GUI), `shortcut` (create Desktop shortcut), `audit` (archive check). |

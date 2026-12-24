@@ -87,11 +87,12 @@
 
             <form id="download-form" class="stack">
               <div class="field">
-                <label for="dl-url">Video, Playlist, or Channel URL</label>
+                <label for="dl-url">Video, Playlist, or Channel URL <span class="muted">(several links: one per line)</span></label>
                 <div class="input-row">
-                  <input id="dl-url" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required />
+                  <textarea id="dl-url" rows="2" inputmode="url" enterkeyhint="go" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
                   <button type="button" id="dl-paste" class="btn btn-ghost">Paste</button>
                 </div>
+                <div id="dl-refused" class="job-summary" role="alert" hidden></div>
               </div>
 
               <div class="field">
@@ -475,6 +476,7 @@
                   <label for="set-video-max-height">Video Max Height</label>
                   <select id="set-video-max-height">
                     <option value="">Unlimited</option>
+                    <option value="720">720p</option>
                     <option value="1080">1080p</option>
                     <option value="1440">1440p</option>
                     <option value="2160">2160p (4K)</option>
@@ -556,6 +558,7 @@
         <div class="card activity-card">
           <div class="card-head">
             <h2>Live Activity</h2>
+            <button id="retry-job-btn" type="button" class="btn btn-primary btn-sm" hidden>Retry</button>
             <button id="cancel-job-btn" type="button" class="btn btn-danger btn-sm" hidden>Cancel</button>
           </div>
 

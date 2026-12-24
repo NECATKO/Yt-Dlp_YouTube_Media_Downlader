@@ -10,8 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Archive mode also keeps the subtitles in the video's own language**, uploaded and automatic; it kept English only, so a Turkish video lost its own subtitles. Machine translations are still skipped. Videos already archived are not fetched again for it.
 - **The Web GUI shows the playlist item, the speed and the time left** beside the stage of a download.
+- **The Web GUI shows the finished files** of a video, audio or archive download (up to 50 per job): name and size, *Open Folder* on the computer itself, and *Save to This Device*, which brings the file to a phone.
+- **The Web GUI says why a download failed** (private, members only, HTTP 403...), also in notifications, and offers *Retry*. A retry uses the current settings and fetches only what is still missing.
+- **Several links can be pasted into the Web GUI at once.** Each becomes a download in the line; a refused one stays in the box with the reason. Enter still starts the download, Shift+Enter makes a new line.
+- **The Web GUI remembers the last mode, video profile and container** in the browser. The "entire list" box is not remembered.
+- **720p** as a resolution limit (`max_height`), in `config.json` and in the Web GUI.
 
 ### Fixed
+- **`gui --lan` was ignored without a word when a Web GUI was already running**, and showed a PIN that did not work. It now says that the running one has to be stopped first and ends with exit code 1. `run-gui.sh` no longer drops its options in that case.
+- **The Web GUI showed what it meant to hide**, such as *Cancel* on a finished job and the container choice of the other profile.
+- **A finished job picked from the Web GUI's history was replaced by the running one** after a few seconds.
 - **One of YouTube's blocks was not recognised**: "This content isn't available, try again later", which lasts up to an hour. Archive mode went on asking for every remaining video. The ban guard also works in the video and audio modes now, where it was off; there a refused subtitle or cover alone does not stop the download.
 - **A stream that was still live could be archived as done**, recorded only from that moment on, and was then never fetched whole. Archive mode, and playlists and channels in the other modes, leave live, announced and still processing streams for a later run and name them.
 - **One private or deleted video made a playlist "failed" on every run.** Items YouTube does not hand out (private, removed, members only, blocked in your country, age-restricted) are listed with the reason and no longer count as failures. If nothing else was there to download, the run still ends as failed.

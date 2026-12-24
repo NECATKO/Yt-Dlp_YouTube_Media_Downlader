@@ -28,7 +28,7 @@ MAX_WAIT_SECONDS: Final = 3600
 MAX_RETRIES: Final = 1000
 
 #: The resolution caps the app offers. None (no cap) is always allowed.
-ALLOWED_MAX_HEIGHTS: Final[tuple[int, ...]] = (1080, 1440, 2160)
+ALLOWED_MAX_HEIGHTS: Final[tuple[int, ...]] = (720, 1080, 1440, 2160)
 
 #: Quality presets for GIF conversion.
 GIF_PRESETS: Final[tuple[str, ...]] = ("small", "balanced", "high")
@@ -572,7 +572,7 @@ class VideoSettings:
         embed_subtitles: Whether to embed subtitles.
         subtitle_languages: Comma-separated list of subtitle languages.
         write_subtitles: Whether to download subtitles as separate files.
-        max_height: Resolution cap for MP4 downloads (1080, 1440, 2160), or None for no cap.
+        max_height: Resolution cap for MP4 downloads (720, 1080, 1440, 2160), or None for no cap.
     """
 
     embed_thumbnail: bool = True
@@ -683,7 +683,8 @@ class ArchiveSettings:
         sleep_interval: Minimum seconds to wait before each video download.
         max_sleep_interval: Maximum seconds to wait before each video download.
         sleep_subtitles: Seconds to wait before each subtitle download.
-        max_height: Resolution cap for archive downloads (1080, 1440, 2160), or None for no cap.
+        max_height: Resolution cap for archive downloads (720, 1080, 1440, 2160), or None
+            for no cap.
     """
 
     #: Retries per download and per fragment. Deliberately not "infinite".

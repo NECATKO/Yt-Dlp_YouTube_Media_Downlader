@@ -5,7 +5,9 @@ Derin incelemenin ilk altı bulgusu düzeltildi (ayrıntı: `CHANGELOG.md` → `
 - [x] Sürüm 0.5.1 (24 Aralık): sürüm numarası, CHANGELOG (14 Aralık'taki `b730948` dahil), tag `v0.5.1` ve GitHub release (yerelde paketlendi; CI kapalı)
 - [x] Geliştirme incelemesi, 1. paket (ayrıntı: `CHANGELOG.md` → `[Unreleased]`): tanınmayan YouTube engeli ve her modda koruma, canlı yayının yarım arşivlenmesi, özel/silinmiş videolu playlist, liste tuzağı, ilerleme çubuğu; arşivde videonun kendi dilindeki altyazı
 - [ ] 1. paketin gerçek YouTube'da denenmesi: canlı yayını olan bir kanal, özel videolu bir liste, Türkçe altyazılı bir arşiv
-- [ ] 2. paket (Web arayüzü): sonuç kartı (dosya adı, klasörü aç, telefona kaydet), hata nedeni + "Tekrar dene", birden çok link, son seçimleri hatırlama, 720p, GUI açıkken yok sayılan `--lan`
+- [x] 2. paket (Web arayüzü; ayrıntı: `CHANGELOG.md` → `[Unreleased]`): sonuç kartı (dosya adı, klasörü aç, telefona kaydet), hata nedeni + "Retry", birden çok link, son seçimleri hatırlama, 720p, GUI açıkken yok sayılan `--lan`
+- [ ] 2. paketin elle denenmesi: gerçek tarayıcıda görünüm, telefona kaydetme (Android/iPhone), "Open Folder" (Windows ve WSL)
+- [ ] Doğrudan dosya linki (`https://.../video.mp4`) çözünürlük sınırı olan modlarda inmiyor ("Requested format is not available"): `[height<=N]` yüksekliği bilinmeyen biçimi eler; `[height<=?N]` ile çözülebilir. Varsayılan Uyumluluk profili ve arşiv modu etkileniyor
 - [ ] 3. paket (uzun ömür): yt-dlp güncellemesini geri alma ve "güncelle ve tekrar dene", yerel sürüm betiği, loglara ilerleme satırı yazmama
 - [ ] 4. paket: `downloader.py sync` (arşivlenen kanal ve listeleri güncelleme); önce konsol ve web'in ortak indirme çekirdeği
 - [ ] İncelemeden kalan orta öncelikliler: geçersiz ayarın eskisini silmesi, uzak istemcinin ntfy sunucusunu ve indirme klasörünü değiştirebilmesi, GIF izinleri (0600)

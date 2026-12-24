@@ -118,7 +118,15 @@ def _gui_command(
     ui: UI,
 ) -> int:
     """Launch the browser-based local Web GUI."""
-    from .web.server import DEFAULT_HOST, DEFAULT_PORT, WebAppState, serve_web_gui  # noqa: PLC0415
+    from .web.server import (  # noqa: PLC0415
+        DEFAULT_HOST,
+        DEFAULT_PORT,
+        WebAppState,
+        browser_address,
+        open_url_in_browser,
+        running_gui_status,
+        serve_web_gui,
+    )
 
     parser = argparse.ArgumentParser(
         prog="downloader.py gui",
@@ -160,6 +168,23 @@ def _gui_command(
         parsed.host if parsed.host is not None else ("0.0.0.0" if parsed.lan else DEFAULT_HOST)
     )
     allow_lan = bool(parsed.lan or bind_host not in {"127.0.0.1", "localhost", "::1"})
+
+    # A server that already runs is opened as it is: options cannot change it, so do not
+    # pretend that they did.
+    running = running_gui_status(browser_address(bind_host), parsed.port)
+    if running is not None:
+        url = f"http://{browser_address(bind_host)}:{parsed.port}/"
+        if allow_lan and not running.get("allow_lan"):
+            ui.print(paint(t("web_running_without_lan", url=url), Colors.RED, Colors.BOLD))
+            return 1
+        ui.print(paint(t("web_already_running", url=url), Colors.CYAN))
+        if allow_lan:
+            ui.print(paint(t("web_running_pin_hint"), Colors.YELLOW))
+        if parsed.pin is not None:
+            ui.print(paint(t("web_running_pin_ignored"), Colors.YELLOW))
+        if not parsed.no_browser:
+            open_url_in_browser(url)
+        return 0
 
     videos, music = _folders_for_audit(cfg, paths.app_dir, portable_dir)
     videos.mkdir(parents=True, exist_ok=True)

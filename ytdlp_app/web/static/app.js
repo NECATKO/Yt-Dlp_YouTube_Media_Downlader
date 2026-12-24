@@ -12,6 +12,7 @@
     localSource: null, // { type: "upload" | "path", uploadId?, path?, filename, info }
     activeJobId: null,
     activeEventSource: null,
+    activeJobPicked: false, // the user chose it from the history: do not switch away
     activeJobUnfinished: false, // as far as this page knows; false once its end was shown
     missingRecords: 0, // of the last archive check, for the repair question
     modalGif: null,
@@ -177,6 +178,9 @@
     $("#set-gif-keep-source").checked = Boolean(data.settings.gif.keep_source);
     $("#url-gif-keep").checked = Boolean(data.settings.gif.keep_source);
 
+    // "Open Folder" opens it on the computer, so a phone does not offer it.
+    document.body.classList.toggle("local-client", Boolean(data.local_client));
+
     // Phone indicator dot
     const phoneDot = $("#phone-dot");
     if (phoneDot) phoneDot.hidden = !data.allow_lan;
@@ -206,21 +210,94 @@
 
   // ---------- Download Tab ----------
 
+  const DOWNLOAD_MODES = ["mp4", "mp3", "gif", "archive"];
+  const CHOICES_KEY = "ytdlp_choices";
+
+  function selectMode(mode) {
+    state.downloadMode = mode;
+    $$("#dl-mode-grid .mode-card").forEach((c) =>
+      c.classList.toggle("active", c.dataset.mode === mode)
+    );
+    DOWNLOAD_MODES.forEach((m) => {
+      $(`#opts-${m}`).hidden = m !== mode;
+    });
+    $("#dl-submit").textContent = mode === "gif" ? "Download & Create GIF" : "Start Download";
+  }
+
+  function showContainerChoice() {
+    $("#dl-container-wrap").hidden = $("#dl-profile").value !== "quality";
+  }
+
+  // The "entire list" boxes are left out on purpose: a box still ticked from last week
+  // would download a whole channel.
+  function saveChoices() {
+    const choices = {
+      mode: state.downloadMode,
+      profile: $("#dl-profile").value,
+      container: $("#dl-container").value,
+    };
+    localStorage.setItem(CHOICES_KEY, JSON.stringify(choices));
+  }
+
+  function restoreChoices() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(CHOICES_KEY));
+    } catch {
+      // damaged: start with the defaults
+    }
+    if (!saved) return;
+    if (DOWNLOAD_MODES.includes(saved.mode)) selectMode(saved.mode);
+    if (["compatibility", "quality"].includes(saved.profile)) $("#dl-profile").value = saved.profile;
+    if (["mkv", "mp4"].includes(saved.container)) $("#dl-container").value = saved.container;
+    showContainerChoice();
+  }
+
+  // Ask for every link with the same options. The refused ones stay in the box.
+  async function startDownloads(urls, options) {
+    const refused = [];
+    let first = null;
+    for (const url of urls) {
+      try {
+        const res = await api("/api/jobs/download", { method: "POST", json: { url, ...options } });
+        first ??= res.job.id;
+      } catch (err) {
+        refused.push({ url, reason: err.message });
+      }
+    }
+    $("#dl-url").value = refused.map((r) => r.url).join("\n");
+    const box = $("#dl-refused");
+    box.innerHTML = refused
+      .map(
+        (r) =>
+          `<div class="summary-line error"><strong>${escapeHtml(r.url)}</strong><br>${escapeHtml(r.reason)}</div>`
+      )
+      .join("");
+    box.hidden = !refused.length;
+    if (first) watchJob(first);
+    loadJobsHistory();
+  }
+
   function initDownloadForm() {
     $$("#dl-mode-grid .mode-card").forEach((card) => {
       card.addEventListener("click", () => {
-        state.downloadMode = card.dataset.mode;
-        $$("#dl-mode-grid .mode-card").forEach((c) => c.classList.toggle("active", c === card));
-        ["mp4", "mp3", "gif", "archive"].forEach((m) => {
-          $(`#opts-${m}`).hidden = m !== state.downloadMode;
-        });
-        $("#dl-submit").textContent =
-          state.downloadMode === "gif" ? "Download & Create GIF" : "Start Download";
+        selectMode(card.dataset.mode);
+        saveChoices();
       });
     });
 
-    $("#dl-profile").addEventListener("change", (e) => {
-      $("#dl-container-wrap").hidden = e.target.value !== "quality";
+    $("#dl-profile").addEventListener("change", () => {
+      showContainerChoice();
+      saveChoices();
+    });
+    $("#dl-container").addEventListener("change", saveChoices);
+    restoreChoices();
+
+    // The box takes several lines, but Enter goes on starting the download.
+    $("#dl-url").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      $("#download-form").requestSubmit();
     });
 
     $("#dl-paste").addEventListener("click", async () => {
@@ -236,12 +313,12 @@
 
     $("#download-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const url = $("#dl-url").value.trim();
-      if (!url) return;
+      const urls = [...new Set($("#dl-url").value.split(/\s+/).filter(Boolean))];
+      const submitBtn = $("#dl-submit");
+      if (!urls.length || submitBtn.disabled) return;
 
       const mode = state.downloadMode;
-      const payload = {
-        url,
+      const options = {
         mode,
         playlist_all:
           mode === "mp4"
@@ -254,15 +331,14 @@
       };
 
       if (mode === "gif") {
-        payload.gif = collectGifOptions("url");
+        options.gif = collectGifOptions("url");
       }
 
+      submitBtn.disabled = true;
       try {
-        const res = await api("/api/jobs/download", { method: "POST", json: payload });
-        watchJob(res.job.id);
-        loadJobsHistory();
-      } catch (err) {
-        toast(err.message);
+        await startDownloads(urls, options);
+      } finally {
+        submitBtn.disabled = false;
       }
     });
   }
@@ -540,6 +616,91 @@
     $("#job-progress-pct").textContent = `${Math.round(msg.progress)}%`;
   }
 
+  function gifCard(out, folderButton) {
+    const meta = [
+      out.width && out.height ? `${out.width}×${out.height}` : null,
+      out.fps ? `${out.fps} fps` : null,
+      out.size_bytes ? formatBytes(out.size_bytes) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return `
+      <div class="gif-result-card">
+        <img src="${escapeHtml(out.url)}" alt="${escapeHtml(out.filename)}" />
+        <div class="gif-result-meta">
+          <div class="gif-result-name">${escapeHtml(out.filename)}</div>
+          <div class="muted small">${escapeHtml(meta)}</div>
+          <div class="btn-group">
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(out.download_url)}" download>Download GIF</a>
+            ${folderButton}
+            <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(out.output)}">Copy Path</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function fileCard(out, folderButton) {
+    return `
+      <div class="file-result-card">
+        <div class="gif-result-name">${escapeHtml(out.filename)}</div>
+        <div class="muted small">${out.size_bytes ? formatBytes(out.size_bytes) : ""}</div>
+        <div class="btn-group">
+          ${folderButton}
+          <a class="btn btn-ghost btn-sm" href="${escapeHtml(out.download_url)}" download>Save to This Device</a>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy="${escapeHtml(out.output)}">Copy Path</button>
+        </div>
+      </div>`;
+  }
+
+  function renderOutputs(job) {
+    const cards = (job.output_files || []).map((out, i) => {
+      const reveal = `/api/jobs/${encodeURIComponent(job.id)}/files/${i}/reveal`;
+      const folderButton = `<button type="button" class="btn btn-ghost btn-sm local-only" data-reveal="${escapeHtml(reveal)}">Open Folder</button>`;
+      return out.kind === "gif" ? gifCard(out, folderButton) : fileCard(out, folderButton);
+    });
+    if (job.outputs_left_out) {
+      cards.push(
+        `<div class="muted small">${Number(job.outputs_left_out)} more files are in the download folder.</div>`
+      );
+    }
+    $("#job-outputs").innerHTML = cards.join("");
+  }
+
+  function initJobPanel() {
+    $("#job-outputs").addEventListener("click", async (e) => {
+      const copy = e.target.closest("[data-copy]");
+      if (copy) copyText(copy.dataset.copy);
+      const reveal = e.target.closest("[data-reveal]");
+      if (!reveal) return;
+      try {
+        await api(reveal.dataset.reveal, { method: "POST", json: {} });
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
+    $("#job-history").addEventListener("click", (e) => {
+      const row = e.target.closest(".history-item");
+      if (row) watchJob(row.dataset.jobId, { picked: true });
+    });
+
+    const retryBtn = $("#retry-job-btn");
+    retryBtn.addEventListener("click", async () => {
+      if (!state.activeJobId || retryBtn.disabled) return;
+      retryBtn.disabled = true;
+      try {
+        const id = encodeURIComponent(state.activeJobId);
+        const res = await api(`/api/jobs/${id}/retry`, { method: "POST", json: {} });
+        watchJob(res.job.id);
+        loadJobsHistory();
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        retryBtn.disabled = false;
+      }
+    });
+  }
+
   function renderJob(job) {
     $("#active-job-empty").hidden = true;
     $("#active-job-box").hidden = false;
@@ -550,6 +711,7 @@
 
     const running = isLive(job);
     $("#cancel-job-btn").hidden = !running;
+    $("#retry-job-btn").hidden = !job.can_retry;
 
     const fill = $("#job-progress-fill");
     const pctEl = $("#job-progress-pct");
@@ -578,38 +740,7 @@
     }
     summaryEl.innerHTML = lines.join("");
 
-    const outputsEl = $("#job-outputs");
-    if (job.output_files?.length) {
-      outputsEl.innerHTML = job.output_files
-        .map((out) => {
-          const meta = [
-            out.width && out.height ? `${out.width}×${out.height}` : null,
-            out.fps ? `${out.fps} fps` : null,
-            out.size_bytes ? formatBytes(out.size_bytes) : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return `
-            <div class="gif-result-card">
-              <img src="${escapeHtml(out.url)}" alt="${escapeHtml(out.filename)}" />
-              <div class="gif-result-meta">
-                <div class="gif-result-name">${escapeHtml(out.filename)}</div>
-                <div class="muted small">${escapeHtml(meta)}</div>
-                <div class="btn-group">
-                  <a class="btn btn-primary btn-sm" href="${escapeHtml(out.download_url)}" download>Download GIF</a>
-                  <button type="button" class="btn btn-ghost btn-sm copy-output-path" data-path="${escapeHtml(out.output)}">Copy Path</button>
-                </div>
-              </div>
-            </div>
-          `;
-        })
-        .join("");
-      outputsEl.querySelectorAll(".copy-output-path").forEach((btn) => {
-        btn.addEventListener("click", () => copyText(btn.dataset.path));
-      });
-    } else {
-      outputsEl.innerHTML = "";
-    }
+    renderOutputs(job);
 
     if (Array.isArray(job.logs)) {
       const logEl = $("#job-logs");
@@ -622,13 +753,14 @@
     return job.status === "running" || job.status === "queued";
   }
 
-  function watchJob(jobId) {
+  function watchJob(jobId, { picked = false } = {}) {
     if (state.activeEventSource) {
       state.activeEventSource.close();
       state.activeEventSource = null;
     }
     const resumed = state.activeJobId === jobId && state.activeJobUnfinished;
     state.activeJobId = jobId;
+    state.activeJobPicked = picked;
     state.activeJobUnfinished = true;
 
     const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
@@ -668,6 +800,7 @@
         es.close();
         state.activeEventSource = null;
         state.activeJobUnfinished = false;
+        state.activeJobPicked = false;
         renderJob(msg.job);
         loadJobsHistory();
         loadGallery();
@@ -689,15 +822,18 @@
     if (state.activeEventSource) return;
     if (state.activeJobUnfinished) {
       if (jobs.some((j) => j.id === state.activeJobId)) {
-        watchJob(state.activeJobId);
+        watchJob(state.activeJobId, { picked: state.activeJobPicked });
         return;
       }
       state.activeJobUnfinished = false;
+      state.activeJobPicked = false;
       $("#cancel-job-btn").hidden = true;
       $("#job-stage").textContent = "The server no longer has this job (it was restarted).";
     }
     // Auto-attach to a running job (super handy when opening from a phone to monitor the PC).
-    const liveJob = jobs.find((j) => j.status === "running") || jobs.find(isLive);
+    if (state.activeJobPicked) return;
+    // The list is newest first. Between two jobs of a line none runs: the oldest is next.
+    const liveJob = jobs.find((j) => j.status === "running") || [...jobs].reverse().find(isLive);
     if (liveJob && state.activeJobId !== liveJob.id) watchJob(liveJob.id);
   }
 
@@ -705,8 +841,9 @@
   // without the browser knowing, so it is replaced; the server sends the current state.
   function reconnect() {
     if (document.hidden) return;
-    if (state.activeEventSource && state.activeJobUnfinished) watchJob(state.activeJobId);
-    else loadJobsHistory();
+    if (state.activeEventSource && state.activeJobUnfinished) {
+      watchJob(state.activeJobId, { picked: state.activeJobPicked });
+    } else loadJobsHistory();
   }
 
   async function loadJobsHistory() {
@@ -727,9 +864,6 @@
           </div>`
         )
         .join("");
-      list.querySelectorAll(".history-item").forEach((el) => {
-        el.addEventListener("click", () => watchJob(el.dataset.jobId));
-      });
     } catch {
       // ignore
     }
@@ -825,7 +959,7 @@
     if (!data.allow_lan) {
       body.innerHTML = `
         <p class="note">Phone/network access is currently <strong>off</strong> (listening on localhost only).</p>
-        <p class="note">Start with <code>bash run-gui.sh --lan</code>, <code>Run_GUI.bat --lan</code> or <code>python downloader.py gui --lan</code> to enable PIN-protected phone access with a QR code.</p>
+        <p class="note">Stop this server (the power button at the top), then start it with <code>bash run-gui.sh --lan</code>, <code>Run_GUI.bat --lan</code> or <code>python downloader.py gui --lan</code> to enable PIN-protected phone access with a QR code.</p>
       `;
       return;
     }
@@ -1088,6 +1222,7 @@
     initTheme();
     initTabs();
     initDownloadForm();
+    initJobPanel();
     initLocalGifTab();
     initModal();
     initPhoneModal();
