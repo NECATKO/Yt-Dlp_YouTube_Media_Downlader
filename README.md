@@ -128,7 +128,7 @@ On Windows (x64) and Linux (x86_64, aarch64; glibc-based distributions) everythi
 ## Updating
 - **yt-dlp** is upgraded automatically at launch once a week, which is the update that matters most: YouTube changes break older versions.
 - **The app itself** has no updater. Download the new release ZIP and unpack it over the program folder (or into a new folder and copy `config.json`, `archives/` and your `downloads/` across). Unpacking leaves `config.json`, `logs/`, `archives/`, `downloads/`, `cache/` and `runtime/` as they are. The release ships a `.sha256` file to check the download against.
-- **Coming from 0.3.x**: its `Run.bat` updates itself to 0.5.0 at the next launch, keeping `config.json`, `logs/` and `archives/`; that launch then downloads the portable runtime. The old `.venv/` folder and `update.ps1` are no longer used and can be deleted.
+- **Coming from 0.3.x**: its `Run.bat` updates itself to the current release at the next launch, keeping `config.json`, `logs/` and `archives/`; that launch then downloads the portable runtime. The old `.venv/` folder and `update.ps1` are no longer used and can be deleted.
 
 A ZIP download does not preserve the executable bit of `run.sh` and `install.sh`; use `bash run.sh`, or `chmod +x run.sh install.sh` once.
 
