@@ -95,7 +95,7 @@ The app says so after a run that skipped items. To download something again, use
 Every command that changes an archive is a **preview until you add `--apply`** (in the menu: until you confirm), copies the archive to `archives/backups/<name>.<time>.bak` first, rewrites it atomically, leaves comment and blank lines alone, and never deletes anything else. To undo, copy the backup over the archive file. `downloader.py audit` with no option is a read-only report.
 
 ## Resolution limit and free space
-- **Resolution limit.** MP4 and archive downloads are capped by `settings.video.max_height` and `settings.archive.max_height` in `config.json` (`720`, `1080`, `1440`, `2160` or `null` for no cap). Defaults: archive 1080p, MP4 unlimited. The cap is applied to every video format selector (as `[height<=N]`, including the fallback). The compatibility MP4 profile never goes above 1080p.
+- **Resolution limit.** MP4 and archive downloads are capped by `settings.video.max_height` and `settings.archive.max_height` in `config.json` (`720`, `1080`, `1440`, `2160` or `null` for no cap). Defaults: archive 1080p, MP4 unlimited. The cap is applied to every video format selector (as `[height<=?N]`, including the fallback); a file whose height is not known beforehand, such as a direct link to an `.mp4`, is downloaded as it is. The compatibility MP4 profile never goes above 1080p.
 - **Free space.** Before a download starts, the disk that holds the target folder is checked. With less than 2 GB free you are warned and asked *Continue anyway / Cancel*; a download is never blocked, and a disk that cannot be measured is not a reason to stop.
 
 ## Network, proxy and privacy

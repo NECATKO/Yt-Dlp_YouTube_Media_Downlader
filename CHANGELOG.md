@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **720p** as a resolution limit (`max_height`), in `config.json` and in the Web GUI.
 
 ### Fixed
+- **A direct link to a media file (`https://.../video.mp4`) failed with "Requested format is not available"** in every mode with a resolution limit: the compatibility profile, archive mode, GIF. The limit now leaves out only what is known to be above it.
 - **`gui --lan` was ignored without a word when a Web GUI was already running**, and showed a PIN that did not work. It now says that the running one has to be stopped first and ends with exit code 1. `run-gui.sh` no longer drops its options in that case.
 - **The Web GUI showed what it meant to hide**, such as *Cancel* on a finished job and the container choice of the other profile.
 - **A finished job picked from the Web GUI's history was replaced by the running one** after a few seconds.

@@ -224,8 +224,8 @@ class TestRetry:
         settings = AppSettings()
         settings.video.max_height = 720
         run.ended(run.manager.retry(first["id"], **{**run.where, "settings": settings}).id)
-        assert not any("height<=720" in part for part in ytdlp.cmds[0])
-        assert any("height<=720" in part for part in ytdlp.cmds[1])
+        assert not any("height<=?720" in part for part in ytdlp.cmds[0])
+        assert any("height<=?720" in part for part in ytdlp.cmds[1])
 
     def test_a_finished_job_offers_none(self, ytdlp: FakeYtDlp, run: Runner) -> None:
         ytdlp.done = [A]

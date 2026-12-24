@@ -170,7 +170,7 @@ class TestCompatibilityProfile:
         session._process_one_cycle()
 
         cmd = runner.calls[0]["cmd"]
-        assert cmd[cmd.index("-f") + 1].endswith("b[height<=1080]")
+        assert cmd[cmd.index("-f") + 1].endswith("b[height<=?1080]")
 
     def test_a_lower_saved_cap_is_kept(self, monkeypatch, tmp_path, paths) -> None:
         ui = ScriptedUI([VIDEO, COMPAT, EXIT])
@@ -181,7 +181,7 @@ class TestCompatibilityProfile:
         session._process_one_cycle()
 
         cmd = runner.calls[0]["cmd"]
-        assert cmd[cmd.index("-f") + 1].endswith("b[height<=720]")
+        assert cmd[cmd.index("-f") + 1].endswith("b[height<=?720]")
 
     def test_a_failed_run_is_a_failure(self, monkeypatch, tmp_path, paths) -> None:
         ui = ScriptedUI([VIDEO, COMPAT], exit_on_failure=True)

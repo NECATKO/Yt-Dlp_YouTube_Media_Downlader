@@ -194,7 +194,7 @@ class TestGifCommandBuilderAndPlanning:
         cmd = builder.build_gif_source(section="*10-18", max_height=720, use_archive=False)
 
         assert cmd[0] == "yt-dlp"
-        assert cmd[cmd.index("-f") + 1] == "bv*[height<=720]/b[height<=720]"
+        assert cmd[cmd.index("-f") + 1] == "bv*[height<=?720]/b[height<=?720]"
         assert cmd[cmd.index("--download-sections") + 1] == "*10-18"
         assert "--force-keyframes-at-cuts" in cmd
         assert "--download-archive" not in cmd

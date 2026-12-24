@@ -1,5 +1,6 @@
 """Tests for ytdlp_app.yt_dlp command construction."""
 
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -186,7 +187,7 @@ def archive_default(tmp_path: Path) -> list[str]:
         "--socket-timeout",
         "30",
         "-f",
-        "bv*[height<=1080]+ba/b[height<=1080]",
+        "bv*[height<=?1080]+ba/b[height<=?1080]",
         "--match-filters",
         "live_status!=?is_live & live_status!=?is_upcoming & live_status!=?post_live",
         "--merge-output-format",
@@ -324,11 +325,11 @@ class TestSelectors:
         )
 
     def test_the_cap_is_applied_to_every_alternative(self) -> None:
-        assert video_format(1440) == "bv*[height<=1440]+ba/b[height<=1440]"
+        assert video_format(1440) == "bv*[height<=?1440]+ba/b[height<=?1440]"
         assert compat_format(1080) == (
-            "bestvideo[vcodec^=avc1][height<=1080]+bestaudio[acodec^=mp4a]"
-            "/best[vcodec^=avc1][height<=1080]"
-            "/bv*[height<=1080]+ba/b[height<=1080]"
+            "bestvideo[vcodec^=avc1][height<=?1080]+bestaudio[acodec^=mp4a]"
+            "/best[vcodec^=avc1][height<=?1080]"
+            "/bv*[height<=?1080]+ba/b[height<=?1080]"
         )
 
 
@@ -361,7 +362,7 @@ class TestBuilderResolutionCap:
             builder.build_mp4_quality_mkv(),
             builder.build_mp4_quality_remux(),
         ):
-            assert _selector(cmd) == "bv*[height<=2160]+ba/b[height<=2160]"
+            assert _selector(cmd) == "bv*[height<=?2160]+ba/b[height<=?2160]"
         assert _selector(builder.build_mp4_compatibility()) == compat_format(2160)
 
     def test_audio_ignores_the_cap(self, builder: CommandBuilder) -> None:
@@ -369,12 +370,12 @@ class TestBuilderResolutionCap:
         assert _selector(builder.build_mp3()) == "bestaudio/best"
 
     def test_archive_defaults_to_1080(self, builder: CommandBuilder) -> None:
-        assert _selector(builder.build_archive()) == "bv*[height<=1080]+ba/b[height<=1080]"
+        assert _selector(builder.build_archive()) == "bv*[height<=?1080]+ba/b[height<=?1080]"
 
     @pytest.mark.parametrize(
         ("choice", "expected"),
         [
-            (1440, "bv*[height<=1440]+ba/b[height<=1440]"),
+            (1440, "bv*[height<=?1440]+ba/b[height<=?1440]"),
             (None, "bv*+ba/b"),
         ],
     )
@@ -439,6 +440,24 @@ class TestSelectorsAgainstYtDlp:
     def test_the_fallback_still_serves_streams_within_the_cap(self) -> None:
         progressive = [_format("p", 360, "avc1", "mp4a")]
         assert _pick(video_format(1080), progressive) == ["p"]
+
+    @pytest.mark.parametrize("selector", [video_format, compat_format])
+    def test_a_file_of_unknown_height_is_taken(self, selector: Callable[[int], str]) -> None:
+        # A direct link to a file: yt-dlp knows neither its height nor its codecs.
+        direct = {"format_id": "0", "ext": "mp4", "url": "http://example.invalid/x.mp4"}
+        assert _pick(selector(1080), [direct]) == ["0"]
+
+    def test_a_known_height_within_the_cap_is_preferred_to_an_unknown_one(self) -> None:
+        formats = [
+            _format("p480", 480, "avc1", "mp4a"),
+            _format("unknown", None, "avc1", "mp4a"),
+            _format("p2160", 2160, "avc1", "mp4a"),
+        ]
+        info = {"id": "x", "title": "x", "extractor": "x", "formats": formats}
+        params = {"quiet": True, "simulate": True, "format": video_format(1080)}
+        with yt_dlp.YoutubeDL(params) as ydl:
+            chosen = ydl.process_video_result(info, download=False)
+        assert chosen["format_id"] == "p480"
 
     def test_the_compatibility_selector_prefers_avc1_within_the_cap(self) -> None:
         formats = [

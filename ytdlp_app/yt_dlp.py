@@ -115,7 +115,13 @@ def ledger_args(manifest: Path, root: Path | None = None) -> list[str]:
 
 
 def _height_filter(max_height: int | None) -> str:
-    return "" if max_height is None else f"[height<={max_height}]"
+    """The cap as a format filter.
+
+    The "?" lets a format of unknown height through. Without it a direct link to a file,
+    whose height is never known beforehand, would have no format left. yt-dlp sorts
+    unknown heights below known ones, so a known one within the cap is still preferred.
+    """
+    return "" if max_height is None else f"[height<=?{max_height}]"
 
 
 def video_format(max_height: int | None) -> str:

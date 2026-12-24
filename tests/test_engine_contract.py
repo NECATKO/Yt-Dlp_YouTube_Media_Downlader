@@ -5,6 +5,7 @@ generated media and look at the files and the download archive, which is where t
 promises (one file per video, no false "done" records, H.264 + AAC, MKV) live.
 """
 
+import contextlib
 import http.server
 import subprocess
 import threading
@@ -18,6 +19,7 @@ from tests.engine import (
     builder,
     codecs,
     engine_has_module,
+    engine_program,
     item,
     make_media,
     only,
@@ -372,6 +374,19 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+@contextlib.contextmanager
+def _serving(root: Path) -> Iterator[str]:
+    handler = lambda *a, **k: _Handler(*a, directory=str(root), **k)  # noqa: E731
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.fixture
 def hls_server(tmp_path: Path) -> Iterator[tuple[str, Path]]:
     """A local HTTP server with a two-fragment HLS stream whose second fragment is missing."""
@@ -398,15 +413,47 @@ def hls_server(tmp_path: Path) -> Iterator[tuple[str, Path]]:
         "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n"
         "#EXTINF:0.3,\ngood.ts\n#EXTINF:0.3,\nmissing.ts\n#EXT-X-ENDLIST\n"
     )
-    handler = lambda *a, **k: _Handler(*a, directory=str(root), **k)  # noqa: E731
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/list.m3u8", root
-    finally:
-        server.shutdown()
-        server.server_close()
+    with _serving(root) as url:
+        yield f"{url}/list.m3u8", root
+
+
+@pytest.fixture
+def file_server(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """A local HTTP server and the folder it serves."""
+    root = tmp_path / "www"
+    root.mkdir()
+    with _serving(root) as url:
+        yield url, root
+
+
+class TestDirectLinks:
+    """A plain link to a media file, whose height yt-dlp does not know beforehand."""
+
+    @pytest.mark.parametrize("mode", ["mp4_compatibility", "archive", "gif_source"])
+    def test_it_downloads_although_the_resolution_is_capped(
+        self, workspace: tuple[Path, Path], file_server: tuple[str, Path], mode: str
+    ) -> None:
+        _, out = workspace
+        url, root = file_server
+        make_media(root / "clip.mp4")
+        b = builder(out)
+        b.url = f"{url}/clip.mp4"
+        b.set_max_height(1080)
+
+        result = subprocess.run(
+            engine_program(getattr(b, f"build_{mode}")()),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        movie = only([p for p in out.rglob("*") if p.suffix in {".mp4", ".mkv"}])
+        # Not codecs(): the info JSON attached to an archived MKV has no codec name.
+        assert "h264" in [stream.get("codec_name") for stream in probe(movie)["streams"]]
 
 
 class TestMissingFragments:
