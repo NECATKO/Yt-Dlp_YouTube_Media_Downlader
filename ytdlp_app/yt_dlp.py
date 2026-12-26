@@ -114,6 +114,13 @@ def ledger_args(manifest: Path, root: Path | None = None) -> list[str]:
     return ["--use-postprocessor", value]
 
 
+def picked_args(ids_file: Path | None) -> list[str]:
+    """Arguments that leave out the videos of a list that are not in the file (see PickedOnly)."""
+    if ids_file is None:
+        return []
+    return ["--use-postprocessor", f"PickedOnly:when=pre_process;path={_encode_option(ids_file)}"]
+
+
 def _height_filter(max_height: int | None) -> str:
     """The cap as a format filter.
 
@@ -182,6 +189,8 @@ class CommandBuilder:
         self.is_playlist = is_playlist
         self.use_deno = use_deno
         self.app_dir = app_dir
+        #: Holds the ids to download, one per line, when only some of a list are wanted.
+        self.picked_file: Path | None = None
         self.settings = settings if settings is not None else AppSettings()
         self.network = NetworkContext(self.settings, use_deno)
         # The cap chosen for this download, once the user has been asked. Until
@@ -256,6 +265,7 @@ class CommandBuilder:
             # A single live video is recorded, as asked; a list waits for the stream to end.
             *(["--match-filters", NOT_READY_FILTER] if self.is_playlist else []),
             *plugin_dirs_args(),
+            *picked_args(self.picked_file),
             *(extra or []),
             *ledger_args(self.manifest_path, self.app_dir),
             *self.common_args,
@@ -329,6 +339,7 @@ class CommandBuilder:
             NOT_READY_FILTER,
             *ARCHIVE_CONTENT_ARGS,
             *original_subs_args(),
+            *picked_args(self.picked_file),
             *archive_complete_args(),
             *ledger_args(self.manifest_path, self.app_dir),
             *self.settings.archive.to_args(),

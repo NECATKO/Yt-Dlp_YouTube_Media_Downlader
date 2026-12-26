@@ -16,6 +16,7 @@
     activeJobUnfinished: false, // as far as this page knows; false once its end was shown
     missingRecords: 0, // of the last archive check, for the repair question
     modalGif: null,
+    picker: null, // the list shown to pick from; see showPicker
     proxyUntouched: false,
     ntfyTokenUntouched: false,
     tgTokenUntouched: false,
@@ -135,6 +136,20 @@
     });
   }
 
+  function initSections() {
+    $$(".section-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$(".section-btn").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        $$("[data-section-panel]").forEach((panel) => {
+          panel.hidden = panel.dataset.sectionPanel !== btn.dataset.section;
+        });
+      });
+    });
+  }
+
   // ---------- Status & Settings ----------
 
   function applyStatus(data) {
@@ -211,9 +226,14 @@
   // ---------- Download Tab ----------
 
   const DOWNLOAD_MODES = ["mp4", "mp3", "gif", "archive"];
+  const MODE_NAMES = { mp4: "Video", mp3: "Audio", gif: "GIF", archive: "Archive" };
   const CHOICES_KEY = "ytdlp_choices";
 
   function selectMode(mode) {
+    const picker = state.picker;
+    // A GIF takes one video, and of a channel's tab archive mode takes the whole channel.
+    const crossed = (mode === "archive") !== (state.downloadMode === "archive");
+    if (picker && (mode === "gif" || (picker.tab && crossed))) closePicker();
     state.downloadMode = mode;
     $$("#dl-mode-grid .mode-card").forEach((c) =>
       c.classList.toggle("active", c.dataset.mode === mode)
@@ -221,7 +241,147 @@
     DOWNLOAD_MODES.forEach((m) => {
       $(`#opts-${m}`).hidden = m !== mode;
     });
-    $("#dl-submit").textContent = mode === "gif" ? "Download & Create GIF" : "Start Download";
+    if (state.picker) renderPicker();
+    else labelSubmit();
+  }
+
+  function labelSubmit() {
+    const picker = state.picker;
+    let text = state.downloadMode === "gif" ? "Download & Create GIF" : "Start Download";
+    if (picker) {
+      const count = pickedIds().length;
+      text = count === 1 ? "Download 1 video" : `Download ${count} videos`;
+    }
+    $("#dl-submit").textContent = text;
+    $("#dl-submit").disabled = Boolean(picker) && !pickedIds().length;
+  }
+
+  // ---------- Picking videos from a list ----------
+
+  const PICKER_PAGE = 60;
+
+  // The picture comes from YouTube directly, around the proxy of the settings: with one
+  // set, the page asks for none.
+  function thumbUrl(id) {
+    if (!id || state.status?.settings?.download?.proxy_display) return "";
+    return `https://i.ytimg.com/vi/${encodeURIComponent(id)}/mqdefault.jpg`;
+  }
+
+  // Already downloaded in the mode chosen now: yt-dlp would skip it.
+  const isDone = (v) => v.done.includes(state.downloadMode);
+
+  function pickedIds() {
+    const { items, off } = state.picker;
+    return items.filter((v) => !isDone(v) && !off.has(v.id)).map((v) => v.id);
+  }
+
+  function showPicker({ items, tab }) {
+    state.picker = {
+      items,
+      tab,
+      off: new Set(), // what the user does not want
+      kind: "all",
+      find: "",
+      shown: PICKER_PAGE,
+    };
+    const shorts = items.filter((v) => v.short).length;
+    $("#picker-kinds").hidden = !shorts || shorts === items.length;
+    $("#picker-search").value = "";
+    $("#dl-picker").hidden = false;
+    document.body.classList.add("picking");
+    renderPicker();
+  }
+
+  function closePicker() {
+    if (!state.picker) return;
+    state.picker = null;
+    $("#dl-picker").hidden = true;
+    $("#dl-checked").hidden = true;
+    document.body.classList.remove("picking");
+    labelSubmit();
+  }
+
+  function pickerView() {
+    const { items, kind, find } = state.picker;
+    const text = find.toLocaleLowerCase();
+    return items.filter(
+      (v) =>
+        (kind === "all" || (kind === "short") === v.short) &&
+        v.title.toLocaleLowerCase().includes(text)
+    );
+  }
+
+  function pickerCard(v) {
+    const length = v.duration ? formatTime(Math.round(v.duration)) : "";
+    const done = isDone(v);
+    const note = done ? "Downloaded" : v.short ? "Short" : length;
+    const image = thumbUrl(v.id);
+    return `
+      <label class="pick${done ? " done" : ""}">
+        <input type="checkbox" data-id="${escapeHtml(v.id)}" ${done || state.picker.off.has(v.id) ? "" : "checked"} ${done ? "disabled" : ""} />
+        <span class="pick-frame">
+          ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ""}
+          ${note ? `<span class="pick-note">${note}</span>` : ""}
+        </span>
+        <span class="pick-title" title="${escapeHtml(v.title)}">${escapeHtml(v.title || v.id)}</span>
+      </label>`;
+  }
+
+  function renderPicker() {
+    const picker = state.picker;
+    const view = pickerView();
+    $("#picker-grid").innerHTML = view.length
+      ? view.slice(0, picker.shown).map(pickerCard).join("")
+      : `<p class="muted small">No video matches.</p>`;
+    $("#picker-more").hidden = view.length <= picker.shown;
+    $("#picker-more").textContent = `Show more (${view.length - picker.shown} left)`;
+    $$("#picker-kinds button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.kind === picker.kind);
+      b.setAttribute("aria-pressed", String(b.dataset.kind === picker.kind));
+    });
+    labelSubmit();
+  }
+
+  // "Select all" and "none" act on what the filter shows, not on the videos it hides.
+  function pickShown(on) {
+    pickerView().forEach((v) => state.picker.off[on ? "delete" : "add"](v.id));
+    renderPicker();
+  }
+
+  // The part of a download request that says which videos of the list are wanted.
+  function pickedOptions() {
+    const everything = state.picker.items.every((v) => isDone(v) || !state.picker.off.has(v.id));
+    return { playlist_all: true, ...(everything ? {} : { only: pickedIds() }) };
+  }
+
+  function initPicker() {
+    $("#picker-grid").addEventListener("change", (e) => {
+      const id = e.target.dataset.id;
+      if (!id || !state.picker) return;
+      state.picker.off[e.target.checked ? "delete" : "add"](id);
+      labelSubmit();
+    });
+    $("#picker-kinds").addEventListener("click", (e) => {
+      const button = e.target.closest("[data-kind]");
+      if (!button) return;
+      Object.assign(state.picker, { kind: button.dataset.kind, shown: PICKER_PAGE });
+      renderPicker();
+    });
+    $("#picker-search").addEventListener("input", (e) => {
+      Object.assign(state.picker, { find: e.target.value.trim(), shown: PICKER_PAGE });
+      renderPicker();
+    });
+    // Enter in the search must not start the download.
+    $("#picker-search").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") e.preventDefault();
+    });
+    $("#picker-all").addEventListener("click", () => pickShown(true));
+    $("#picker-none").addEventListener("click", () => pickShown(false));
+    $("#picker-more").addEventListener("click", () => {
+      state.picker.shown += PICKER_PAGE;
+      renderPicker();
+    });
+    $("#dl-url").addEventListener("input", closePicker);
   }
 
   function showContainerChoice() {
@@ -253,6 +413,49 @@
     showContainerChoice();
   }
 
+  const pastedUrls = () => [...new Set($("#dl-url").value.split(/\s+/).filter(Boolean))];
+
+  function wantsWholeList() {
+    const box = { mp4: "#dl-playlist-mp4", mp3: "#dl-playlist-mp3" }[state.downloadMode];
+    return box ? $(box).checked : true;
+  }
+
+  // Say what each link holds. Nothing is downloaded and the links stay in the box.
+  async function checkUrls() {
+    const urls = pastedUrls();
+    const btn = $("#dl-check");
+    if (!urls.length || btn.disabled) return;
+    const asked = { mode: state.downloadMode, playlist_all: wantsWholeList() };
+    const box = $("#dl-checked");
+    const lines = [];
+    const show = (kind, title, ...rest) => {
+      const text = [`<strong>${escapeHtml(title)}</strong>`, ...rest.filter(Boolean).map(escapeHtml)];
+      lines.push(`<div class="summary-line ${kind}">${text.join("<br>")}</div>`);
+      box.innerHTML = lines.join("");
+    };
+    closePicker();
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+    box.innerHTML = '<div class="summary-line info">Checking...</div>';
+    box.hidden = false;
+    try {
+      for (const url of urls) {
+        try {
+          const found = await api("/api/check-url", { method: "POST", json: { url, ...asked } });
+          show(found.note ? "warn" : "ok", found.title, found.channel, found.detail, found.note);
+          // Not if the link or the mode was changed while the answer was on its way.
+          const current = pastedUrls().join() === url && state.downloadMode === asked.mode;
+          if (found.items?.length && current) showPicker(found);
+        } catch (err) {
+          show("error", url, err.message);
+        }
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check URL";
+    }
+  }
+
   // Ask for every link with the same options. The refused ones stay in the box.
   async function startDownloads(urls, options) {
     const refused = [];
@@ -265,6 +468,7 @@
         refused.push({ url, reason: err.message });
       }
     }
+    closePicker();
     $("#dl-url").value = refused.map((r) => r.url).join("\n");
     const box = $("#dl-refused");
     box.innerHTML = refused
@@ -303,42 +507,45 @@
     $("#dl-paste").addEventListener("click", async () => {
       try {
         const text = await navigator.clipboard.readText();
-        if (text) $("#dl-url").value = text.trim();
+        if (!text) return;
+        closePicker();
+        $("#dl-url").value = text.trim();
       } catch {
         toast("Clipboard paste blocked by browser; paste with Ctrl+V");
       }
     });
 
+    $("#dl-check").addEventListener("click", checkUrls);
+    initPicker();
+
     initPresetGrids();
 
     $("#download-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const urls = [...new Set($("#dl-url").value.split(/\s+/).filter(Boolean))];
+      const urls = pastedUrls();
       const submitBtn = $("#dl-submit");
       if (!urls.length || submitBtn.disabled) return;
 
       const mode = state.downloadMode;
       const options = {
         mode,
-        playlist_all:
-          mode === "mp4"
-            ? $("#dl-playlist-mp4").checked
-            : mode === "mp3"
-            ? $("#dl-playlist-mp3").checked
-            : true,
+        playlist_all: wantsWholeList(),
         mp4_profile: $("#dl-profile").value,
         container: $("#dl-container").value,
+        ...(state.picker ? pickedOptions() : {}),
       };
 
       if (mode === "gif") {
         options.gif = collectGifOptions("url");
       }
 
+      $("#dl-checked").hidden = true;
       submitBtn.disabled = true;
       try {
         await startDownloads(urls, options);
       } finally {
         submitBtn.disabled = false;
+        labelSubmit();
       }
     });
   }
@@ -684,6 +891,16 @@
       if (row) watchJob(row.dataset.jobId, { picked: true });
     });
 
+    $("#history-clear").addEventListener("click", async () => {
+      if (!confirm("Clear the history? The downloaded files stay where they are.")) return;
+      try {
+        await api("/api/jobs/clear", { method: "POST", json: {} });
+        loadJobsHistory();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+
     const retryBtn = $("#retry-job-btn");
     retryBtn.addEventListener("click", async () => {
       if (!state.activeJobId || retryBtn.disabled) return;
@@ -701,6 +918,15 @@
     });
   }
 
+  function showName({ name, thumb_id: thumbId }) {
+    $("#job-name").textContent = name || "";
+    $("#job-name").hidden = !name;
+    const image = thumbUrl(thumbId);
+    const thumb = $("#job-thumb");
+    if (image && thumb.src !== image) thumb.src = image;
+    thumb.hidden = !image;
+  }
+
   function renderJob(job) {
     $("#active-job-empty").hidden = true;
     $("#active-job-box").hidden = false;
@@ -708,6 +934,7 @@
 
     showStage(job.stage, job.detail);
     $("#job-title").textContent = job.title || "";
+    showName(job);
 
     const running = isLive(job);
     $("#cancel-job-btn").hidden = !running;
@@ -795,6 +1022,7 @@
         showProgress(msg);
       } else if (msg.type === "status") {
         if (msg.status) renderStatusBadge(msg.status);
+        if (msg.name || msg.thumb_id) showName(msg);
         showProgress(msg);
       } else if (msg.type === "done") {
         es.close();
@@ -851,17 +1079,26 @@
       const { jobs } = await api("/api/jobs");
       followJobs(jobs);
       const list = $("#job-history");
+      $("#history-clear").hidden = !jobs.some((j) => !isLive(j));
       if (!jobs.length) {
-        list.innerHTML = `<div class="muted small">No jobs yet in this session.</div>`;
+        list.innerHTML = `<div class="muted small">Finished downloads are listed here.</div>`;
         return;
       }
       list.innerHTML = jobs
         .map(
-          (j) => `
-          <div class="history-item" data-job-id="${escapeHtml(j.id)}">
-            <span class="status-badge ${escapeHtml(j.status)}">${escapeHtml(j.mode)}</span>
-            <span class="history-item-title" title="${escapeHtml(j.title)}">${escapeHtml(j.title)}</span>
-          </div>`
+          (j) => {
+            const image = thumbUrl(j.thumb_id);
+            const when = new Date(j.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+            return `
+          <button type="button" class="history-item" data-job-id="${escapeHtml(j.id)}">
+            <span class="history-thumb">${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ""}</span>
+            <span class="history-text">
+              <span class="history-item-title" title="${escapeHtml(j.title)}">${escapeHtml(j.name || j.title)}</span>
+              <span class="muted small">${escapeHtml(MODE_NAMES[j.mode] || j.mode)}, ${escapeHtml(when)}</span>
+            </span>
+            <span class="status-badge ${escapeHtml(j.status)}">${escapeHtml(j.status)}</span>
+          </button>`;
+          }
         )
         .join("");
     } catch {
@@ -1221,6 +1458,7 @@
   function init() {
     initTheme();
     initTabs();
+    initSections();
     initDownloadForm();
     initJobPanel();
     initLocalGifTab();

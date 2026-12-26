@@ -65,6 +65,7 @@ from ..system import (
     ytdlp_version,
 )
 from ..validators import validate_url
+from .check import check_url
 from .jobs import JobManager
 from .qr import make_qr_svg
 
@@ -432,6 +433,10 @@ class WebAppState:
     failed_pins: dict[str, list[float]] = field(default_factory=dict)
     tools_refreshed_at: float = 0.0
     shutdown_requested: threading.Event = field(default_factory=threading.Event)
+    #: Ends a running "Check URL" when the server stops.
+    stop_checks: threading.Event = field(default_factory=threading.Event)
+    #: One check at a time: each one sends requests to the site.
+    check_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def rotate_pin(self) -> str:
         """Generate a fresh 6-digit PIN and invalidate previously authenticated remote cookies."""
@@ -512,6 +517,7 @@ class WebAppState:
         The worker threads are daemons: returning at once would end the process
         while they still stop their yt-dlp/ffmpeg and delete their work folders.
         """
+        self.stop_checks.set()
         self.jobs.cancel_all()
         self.jobs.wait_for_jobs(_JOB_STOP_TIMEOUT)
         with self.lock:
@@ -1010,6 +1016,15 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._handle_probe(body)
             return
 
+        if path == "/api/check-url":
+            self._handle_check_url(body)
+            return
+
+        if path == "/api/jobs/clear":
+            self.state.jobs.clear_history()
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
         if path == "/api/jobs/download":
             self._handle_start_download(body)
             return
@@ -1313,6 +1328,36 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.OK, {"ok": True})
 
+    def _handle_check_url(self, body: dict[str, Any]) -> None:
+        raw_url = str(body.get("url", "")).strip()
+        mode_raw = str(body.get("mode", "mp4")).strip().lower()
+        try:
+            mode = DownloadMode(mode_raw)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Unknown mode: {mode_raw!r}"})
+            return
+        if not self._may_download_from(raw_url):
+            return
+        if not self.state.check_lock.acquire(blocking=False):
+            self._send_json(HTTPStatus.CONFLICT, {"error": "Another link is being checked."})
+            return
+        try:
+            found = check_url(
+                raw_url,
+                mode=mode,
+                playlist_all=bool(body.get("playlist_all", False)),
+                config=self.state.user_config,
+                archives_dir=self.state.paths.archives_dir,
+                settings=self.state.settings,
+                cancel=self.state.stop_checks,
+            )
+        except ValidationError as ex:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": redact_secrets(str(ex))})
+            return
+        finally:
+            self.state.check_lock.release()
+        self._send_json(HTTPStatus.OK, found)
+
     def _handle_start_download(self, body: dict[str, Any]) -> None:
         raw_url = str(body.get("url", "")).strip()
         mode_raw = str(body.get("mode", "mp4")).strip().lower()
@@ -1362,6 +1407,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 remux_container=remux_container,
                 gif_options=gif_options,
                 allow_long_gif=allow_long,
+                only=_picked_ids(body.get("only")),
             )
         except ValidationError as ex:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
@@ -1579,12 +1625,22 @@ def create_server(
     state: WebAppState, *, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT
 ) -> _WebHTTPServer:
     """Bind the Web GUI server, falling back to an ephemeral port if ``port`` is in use."""
+    state.jobs.use_history(state.paths.logs_dir / "web_history.json")
     try:
         return _WebHTTPServer((host, port), state)
     except OSError:
         if port == 0:
             raise
         return _WebHTTPServer((host, 0), state)
+
+
+def _picked_ids(raw: object) -> tuple[str, ...]:
+    """The ids of a download request's "only"; a request without it asks for everything."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw or not all(isinstance(i, str) for i in raw):
+        raise ValidationError("Pick at least one video.")
+    return tuple(dict.fromkeys(raw))
 
 
 def _is_wsl() -> bool:

@@ -19,7 +19,7 @@
         </div>
         <div>
           <div class="brand-title">yt-dlp Studio <span id="app-version" class="version-pill">v—</span></div>
-          <div class="brand-sub">YouTube Media Downloader &amp; 2-Pass GIF Converter</div>
+          <div class="brand-sub">Downloads, archives and GIFs on your computer</div>
         </div>
       </div>
 
@@ -58,20 +58,20 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="download" role="tab" aria-selected="true">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        URL Download
+        Download
       </button>
       <button class="tab" data-tab="local-gif" role="tab" aria-selected="false">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9l5 3-5 3V9z"/></svg>
-        Local Video → GIF
+        Video to GIF
       </button>
       <button class="tab" data-tab="gallery" role="tab" aria-selected="false">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-        GIF Gallery
+        GIFs
         <span id="gallery-count" class="count-badge">0</span>
       </button>
       <button class="tab" data-tab="settings" role="tab" aria-selected="false">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        Archives &amp; Settings
+        Settings
       </button>
     </nav>
 
@@ -81,22 +81,40 @@
         <section id="tab-download" class="tab-panel active">
           <div class="card">
             <div class="card-head">
-              <h2>Download from URL</h2>
-              <span class="hint">YouTube videos, playlists, channels, or other yt-dlp sites</span>
+              <h2>What do you want to download?</h2>
+              <span class="hint">A video, playlist or channel link</span>
             </div>
 
             <form id="download-form" class="stack">
               <div class="field">
-                <label for="dl-url">Video, Playlist, or Channel URL <span class="muted">(several links: one per line)</span></label>
+                <label for="dl-url">Link <span class="muted">(several: one per line)</span></label>
                 <div class="input-row">
                   <textarea id="dl-url" rows="2" inputmode="url" enterkeyhint="go" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
                   <button type="button" id="dl-paste" class="btn btn-ghost">Paste</button>
                 </div>
+                <div id="dl-checked" class="job-summary" role="status" hidden></div>
                 <div id="dl-refused" class="job-summary" role="alert" hidden></div>
               </div>
 
+              <div id="dl-picker" class="picker" hidden>
+                <div class="picker-bar">
+                  <div class="segmented" id="picker-kinds">
+                    <button type="button" data-kind="all">All</button>
+                    <button type="button" data-kind="video">Videos</button>
+                    <button type="button" data-kind="short">Shorts</button>
+                  </div>
+                  <input id="picker-search" type="search" placeholder="Find by title" aria-label="Find by title" autocomplete="off" />
+                  <div class="btn-group">
+                    <button type="button" id="picker-all" class="btn btn-ghost btn-sm">Select all</button>
+                    <button type="button" id="picker-none" class="btn btn-ghost btn-sm">Select none</button>
+                  </div>
+                </div>
+                <div id="picker-grid" class="picker-grid"></div>
+                <button type="button" id="picker-more" class="btn btn-ghost btn-sm" hidden>Show more</button>
+              </div>
+
               <div class="field">
-                <label>Output Mode</label>
+                <span class="field-label">Save as</span>
                 <div class="mode-grid" id="dl-mode-grid">
                   <button type="button" class="mode-card active" data-mode="mp4">
                     <span class="mode-title">Video</span>
@@ -135,7 +153,7 @@
                     </select>
                   </div>
                 </div>
-                <label class="checkbox-row">
+                <label class="checkbox-row whole-list">
                   <input id="dl-playlist-mp4" type="checkbox" />
                   <span>If URL is a playlist or channel, download the entire list</span>
                 </label>
@@ -144,7 +162,7 @@
               <!-- AUDIO OPTIONS -->
               <div id="opts-mp3" class="subpanel" hidden>
                 <p class="note">Extracts the best audio stream and converts it to <strong id="audio-note-fmt">MP3</strong> with metadata and cover art (configure format in <em>Settings</em>).</p>
-                <label class="checkbox-row">
+                <label class="checkbox-row whole-list">
                   <input id="dl-playlist-mp3" type="checkbox" />
                   <span>If URL is a playlist or channel, download the entire list</span>
                 </label>
@@ -229,6 +247,7 @@
 
               <div class="actions">
                 <button id="dl-submit" type="submit" class="btn btn-primary">Start Download</button>
+                <button id="dl-check" type="button" class="btn btn-ghost">Check URL</button>
               </div>
             </form>
           </div>
@@ -238,7 +257,7 @@
         <section id="tab-local-gif" class="tab-panel" hidden>
           <div class="card">
             <div class="card-head">
-              <h2>Local Video → Animated GIF</h2>
+              <h2>Make a GIF from a video</h2>
               <span class="hint">2-pass FFmpeg palette generation with live frame trimming</span>
             </div>
 
@@ -372,90 +391,16 @@
 
         <!-- TAB 4: ARCHIVES & SETTINGS -->
         <section id="tab-settings" class="tab-panel" hidden>
-          <div class="card">
+          <nav class="section-nav" aria-label="Settings sections">
+            <button type="button" class="section-btn active" data-section="general" aria-pressed="true">General</button>
+            <button type="button" class="section-btn" data-section="notifications" aria-pressed="false">Notifications</button>
+            <button type="button" class="section-btn" data-section="archives" aria-pressed="false">Archive check</button>
+          </nav>
+
+          <div class="card" data-section-panel="general">
             <div class="card-head">
               <div>
-                <h2>Phone Push Notifications</h2>
-                <span class="hint">Get alerted on your phone when a download or GIF finishes (ntfy or Telegram)</span>
-              </div>
-              <button type="button" id="notif-test-btn" class="btn btn-ghost btn-sm">Send Test</button>
-            </div>
-            <form id="notif-form" class="stack">
-              <div class="inline-checks">
-                <label class="checkbox-row">
-                  <input id="notif-enabled" type="checkbox" />
-                  <span><strong>Enable phone notifications</strong></span>
-                </label>
-                <label class="checkbox-row">
-                  <input id="notif-on-success" type="checkbox" checked />
-                  <span>On completion</span>
-                </label>
-                <label class="checkbox-row">
-                  <input id="notif-on-failure" type="checkbox" checked />
-                  <span>On failure / rate limit</span>
-                </label>
-              </div>
-
-              <div class="subpanel">
-                <div class="small"><strong>ntfy (easiest — free app, no account required)</strong></div>
-                <p class="note">Install the <strong>ntfy</strong> app on iOS/Android, pick any hard-to-guess topic name below, and subscribe to that same topic in the app.</p>
-                <div class="grid-3">
-                  <div class="field">
-                    <label for="notif-ntfy-topic">Topic Name</label>
-                    <input id="notif-ntfy-topic" type="text" placeholder="e.g. ytdlp-myphone-8472" autocomplete="off" />
-                  </div>
-                  <div class="field">
-                    <label for="notif-ntfy-server">ntfy Server</label>
-                    <input id="notif-ntfy-server" type="url" placeholder="https://ntfy.sh" />
-                  </div>
-                  <div class="field">
-                    <label for="notif-ntfy-token">Access Token <span class="muted">(optional)</span></label>
-                    <input id="notif-ntfy-token" type="password" placeholder="Optional bearer token" autocomplete="off" />
-                  </div>
-                </div>
-              </div>
-
-              <div class="subpanel">
-                <div class="small"><strong>Telegram Bot (optional)</strong></div>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="notif-tg-token">Bot Token <span class="muted">(from @BotFather)</span></label>
-                    <input id="notif-tg-token" type="password" placeholder="123456:ABC-DEF..." autocomplete="off" />
-                  </div>
-                  <div class="field">
-                    <label for="notif-tg-chat">Chat ID <span class="muted">(digits)</span></label>
-                    <input id="notif-tg-chat" type="text" placeholder="e.g. 123456789" autocomplete="off" />
-                  </div>
-                </div>
-              </div>
-
-              <div class="actions">
-                <button type="submit" class="btn btn-primary">Save Notifications</button>
-                <span id="notif-feedback" class="feedback-msg"></span>
-              </div>
-            </form>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Archive Check &amp; Repair</h2>
-                <span class="hint">Verify download archives against files on disk</span>
-              </div>
-              <div class="btn-group">
-                <button type="button" id="audit-check-btn" class="btn btn-ghost btn-sm">Check Archives</button>
-                <button type="button" id="audit-repair-btn" class="btn btn-warn btn-sm" hidden>Repair Missing</button>
-              </div>
-            </div>
-            <div id="audit-results" class="audit-list">
-              <p class="muted">Click <strong>Check Archives</strong> to compare recorded downloads with files on disk.</p>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Settings</h2>
+                <h2>Downloads and folders</h2>
                 <span class="hint" id="settings-path-label">Saved to config.json</span>
               </div>
             </div>
@@ -550,6 +495,86 @@
               </div>
             </form>
           </div>
+
+          <div class="card" data-section-panel="notifications" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Phone Push Notifications</h2>
+                <span class="hint">Get alerted on your phone when a download or GIF finishes (ntfy or Telegram)</span>
+              </div>
+              <button type="button" id="notif-test-btn" class="btn btn-ghost btn-sm">Send Test</button>
+            </div>
+            <form id="notif-form" class="stack">
+              <div class="inline-checks">
+                <label class="checkbox-row">
+                  <input id="notif-enabled" type="checkbox" />
+                  <span><strong>Enable phone notifications</strong></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="notif-on-success" type="checkbox" checked />
+                  <span>On completion</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="notif-on-failure" type="checkbox" checked />
+                  <span>On failure / rate limit</span>
+                </label>
+              </div>
+
+              <div class="subpanel">
+                <div class="small"><strong>ntfy (easiest — free app, no account required)</strong></div>
+                <p class="note">Install the <strong>ntfy</strong> app on iOS/Android, pick any hard-to-guess topic name below, and subscribe to that same topic in the app.</p>
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="notif-ntfy-topic">Topic Name</label>
+                    <input id="notif-ntfy-topic" type="text" placeholder="e.g. ytdlp-myphone-8472" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-ntfy-server">ntfy Server</label>
+                    <input id="notif-ntfy-server" type="url" placeholder="https://ntfy.sh" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-ntfy-token">Access Token <span class="muted">(optional)</span></label>
+                    <input id="notif-ntfy-token" type="password" placeholder="Optional bearer token" autocomplete="off" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="small"><strong>Telegram Bot (optional)</strong></div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="notif-tg-token">Bot Token <span class="muted">(from @BotFather)</span></label>
+                    <input id="notif-tg-token" type="password" placeholder="123456:ABC-DEF..." autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="notif-tg-chat">Chat ID <span class="muted">(digits)</span></label>
+                    <input id="notif-tg-chat" type="text" placeholder="e.g. 123456789" autocomplete="off" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button type="submit" class="btn btn-primary">Save Notifications</button>
+                <span id="notif-feedback" class="feedback-msg"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="card" data-section-panel="archives" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Archive Check &amp; Repair</h2>
+                <span class="hint">Verify download archives against files on disk</span>
+              </div>
+              <div class="btn-group">
+                <button type="button" id="audit-check-btn" class="btn btn-ghost btn-sm">Check Archives</button>
+                <button type="button" id="audit-repair-btn" class="btn btn-warn btn-sm" hidden>Repair Missing</button>
+              </div>
+            </div>
+            <div id="audit-results" class="audit-list">
+              <p class="muted">Click <strong>Check Archives</strong> to compare recorded downloads with files on disk.</p>
+            </div>
+          </div>
         </section>
       </div>
 
@@ -557,13 +582,13 @@
       <aside class="side-col">
         <div class="card activity-card">
           <div class="card-head">
-            <h2>Live Activity</h2>
+            <h2>Now</h2>
             <button id="retry-job-btn" type="button" class="btn btn-primary btn-sm" hidden>Retry</button>
             <button id="cancel-job-btn" type="button" class="btn btn-danger btn-sm" hidden>Cancel</button>
           </div>
 
           <div id="active-job-empty" class="empty-state compact">
-            Start a download or GIF conversion to monitor progress and preview results here.
+            Nothing is running. Paste a link to start.
           </div>
 
           <div id="active-job-box" class="active-job" hidden>
@@ -571,7 +596,13 @@
               <span id="job-status-badge" class="status-badge">Running</span>
               <span id="job-stage" class="job-stage">Starting...</span>
             </div>
-            <div id="job-title" class="job-title"></div>
+            <div class="job-head">
+              <img id="job-thumb" class="job-thumb" alt="" hidden />
+              <div class="job-names">
+                <div id="job-name" class="job-name"></div>
+                <div id="job-title" class="job-title"></div>
+              </div>
+            </div>
 
             <div class="progress-wrap">
               <div class="progress-track">
@@ -583,8 +614,8 @@
             <div id="job-summary" class="job-summary"></div>
             <div id="job-outputs" class="job-outputs"></div>
 
-            <details class="log-details" open>
-              <summary>Command Output</summary>
+            <details class="log-details">
+              <summary>Show details</summary>
               <pre id="job-logs" class="log-console"></pre>
             </details>
           </div>
@@ -592,10 +623,11 @@
 
         <div class="card history-card">
           <div class="card-head">
-            <h3>Session Jobs</h3>
+            <h3>History</h3>
+            <button id="history-clear" type="button" class="btn btn-ghost btn-sm" hidden>Clear</button>
           </div>
           <div id="job-history" class="history-list">
-            <div class="muted small">No jobs yet in this session.</div>
+            <div class="muted small">Finished downloads are listed here.</div>
           </div>
         </div>
       </aside>

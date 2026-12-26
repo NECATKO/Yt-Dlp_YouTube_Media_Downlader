@@ -417,6 +417,7 @@ class TestUrlHandling:
         cmd = runner.calls[0]["cmd"]
         name = Path(cmd[cmd.index("--download-archive") + 1]).name
         assert name.startswith(f"channel_{CHANNEL_ID}_")
+        assert "Videos found: 3" in ui.text()
 
     def test_a_listing_failure_in_video_mode_is_shown_without_credentials(
         self, monkeypatch, tmp_path, paths

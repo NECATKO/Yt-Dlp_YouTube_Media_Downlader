@@ -916,6 +916,39 @@ class TestLiveStreamsAreLeftForLater:
         assert archive_ids(b.archive_path) == ["idAAAAAAAA1"]
 
 
+class TestPickedVideos:
+    def test_only_the_picked_ones_come_and_keep_their_number(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        src, out = workspace
+        media = make_media(src / "clip.mp4")
+        b = builder(out, is_playlist=True)
+        # ";" and "%" have a meaning in the option that carries the path.
+        b.picked_file = src / "50%; picked.txt"
+        b.picked_file.write_text("idBBBBBBBB2\nidCCCCCCCC3\n", encoding="utf-8")
+        b.output_template = str(out / "%(playlist_index)03d [%(id)s].%(ext)s")
+        items = [
+            item("idAAAAAAAA1", "A", media),
+            item("idBBBBBBBB2", "B", media),
+            item("idCCCCCCCC3", "C", media, extra={"live_status": "is_live"}),
+        ]
+        for cmd in (b.build_mp4_quality_mkv(), b.build_archive()):
+            done = run_engine(cmd, write_playlist(src, items))
+            assert done.returncode == 0, done.stderr
+            # Picking a stream that is still live does not lift the rule for live ones.
+            assert archive_ids(b.archive_path) == ["idBBBBBBBB2"], done.stdout + done.stderr
+        assert [p.name for p in out.glob("*.mkv")] == ["002 [idBBBBBBBB2].mkv"]
+
+    def test_an_unreadable_pick_downloads_nothing(self, workspace: tuple[Path, Path]) -> None:
+        src, out = workspace
+        b = builder(out, is_playlist=True)
+        b.picked_file = src / "gone.txt"
+        items = [item("idAAAAAAAA1", "A", make_media(src / "clip.mp4"))]
+        done = run_engine(b.build_archive(), write_playlist(src, items))
+        assert done.returncode != 0
+        assert not b.archive_path.exists()
+
+
 class TestArchiveSubtitleLanguages:
     def test_the_videos_own_language_is_kept_and_other_ones_are_not_fetched(
         self, workspace: tuple[Path, Path]

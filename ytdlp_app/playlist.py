@@ -135,6 +135,11 @@ def get_playlist_id(url: str) -> str:
     return "unknown_playlist"
 
 
+def is_video_id(value: str) -> bool:
+    """Whether this has the form of a YouTube video id."""
+    return bool(_VIDEO_ID_PATTERN.match(value))
+
+
 def video_id_from_url(url: str) -> str | None:
     """The id of the video a single-video YouTube URL names, or None.
 
@@ -272,10 +277,19 @@ class PlaylistListing:
     Attributes:
         entries: The videos, with channel tabs flattened into one list.
         channel_id: The channel id when the URL or the listing carries one.
+        title: The name of the playlist or channel, "" if the listing gave none.
     """
 
     entries: list[PlaylistEntry]
     channel_id: str | None
+    title: str = ""
+
+    def describe(self) -> str:
+        """How many videos were found, for the user."""
+        shorts = sum(entry.is_short for entry in self.entries)
+        if shorts:
+            return t("listing_found_shorts", count=len(self.entries), shorts=shorts)
+        return t("listing_found", count=len(self.entries))
 
 
 def _leaf_entries(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -339,19 +353,23 @@ def _to_entry(index: int, raw: dict[str, Any]) -> PlaylistEntry:
     )
 
 
-def fetch_listing(url: str, extra_args: list[str], runner: CaptureRunner) -> PlaylistListing:
-    """List a playlist or channel with one flat yt-dlp request.
+def fetch_info(
+    url: str, extra_args: list[str], runner: CaptureRunner, *, whole_list: bool = True
+) -> dict[str, Any]:
+    """yt-dlp's JSON for a URL from one flat request; nothing is downloaded.
 
     Args:
-        url: The playlist or channel URL.
+        url: The playlist, channel or video URL.
         extra_args: JS runtime, pacing, proxy and rate-limit arguments.
         runner: Executes yt-dlp and captures its output.
+        whole_list: For a video inside a playlist, take the playlist rather than the video.
 
     Raises:
         PlaylistError: yt-dlp failed or returned unusable output.
         KeyboardInterrupt: the user pressed Ctrl+C during the request.
     """
-    cmd = ["yt-dlp", "--flat-playlist", "-J", "--yes-playlist", url, *extra_args]
+    playlist_flag = "--yes-playlist" if whole_list else "--no-playlist"
+    cmd = ["yt-dlp", "--flat-playlist", "-J", playlist_flag, url, *extra_args]
     rc, out, err = runner(cmd)
     if rc == 130:
         # run_capture turns Ctrl+C into a return code; carrying on would start
@@ -366,12 +384,22 @@ def fetch_listing(url: str, extra_args: list[str], runner: CaptureRunner) -> Pla
         raise PlaylistError(t("playlist_fetch_failed_detail", rc=rc, stderr=str(ex))) from ex
     if not isinstance(data, dict):
         raise PlaylistError(t("playlist_fetch_failed_detail", rc=rc, stderr=err))
+    return data
 
+
+def listing_from_info(url: str, data: dict[str, Any]) -> PlaylistListing:
+    """Read the videos and the channel id out of what fetch_info returned for ``url``."""
     entries = [_to_entry(i, raw) for i, raw in enumerate(_leaf_entries(data), start=1)]
     return PlaylistListing(
         entries=entries,
         channel_id=channel_id_from_url(url) or _find_channel_id(data),
+        title=str(data.get("title") or ""),
     )
+
+
+def fetch_listing(url: str, extra_args: list[str], runner: CaptureRunner) -> PlaylistListing:
+    """List a playlist or channel with one flat yt-dlp request (see fetch_info)."""
+    return listing_from_info(url, fetch_info(url, extra_args, runner))
 
 
 def fetch_playlist_entries(

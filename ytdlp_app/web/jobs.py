@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..atomic import atomic_write_text
 from ..evidence import EvidenceStatus, MediaIndex, locate
 from ..exceptions import ValidationError
 from ..exec import BAN_RETURN_CODE, run_capture, run_cmd_tee
@@ -47,6 +48,7 @@ from ..playlist import (
     get_playlist_id,
     is_channel_url,
     is_playlist_url,
+    is_video_id,
     is_whole_list_url,
     read_archive_ids,
     video_id_from_url,
@@ -72,6 +74,7 @@ from ..system import (
 )
 from ..validators import validate_url
 from ..yt_dlp import CommandBuilder
+from .history import MAX_LOG_LINES, read_history, write_history
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -114,6 +117,9 @@ _FIRST_FILE_SHARE = 0.85
 _YTDLP_SPEED_RE = re.compile(r" at\s+(\d\S*/s)")
 _YTDLP_ETA_RE = re.compile(r" ETA\s+(\d[\d:]*)")
 
+#: The id at the end of a file name: "Title [dQw4w9WgXcQ]".
+_ID_SUFFIX_RE = re.compile(r"\s*\[[\w-]{11}\]$")
+
 #: Matches ffmpeg progress timestamp "time=00:01:23.45".
 _FFMPEG_TIME_RE = re.compile(r"time=(\d+:\d{2}:\d{2}(?:\.\d+)?)")
 
@@ -143,6 +149,40 @@ class DownloadRequest:
     remux_container: ContainerChoice = ContainerChoice.MKV
     gif_options: GifOptions | None = None
     allow_long_gif: bool = False
+    #: The ids to download from a list; empty for all of it.
+    only: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any] | None:
+        """What the history file keeps; None for a GIF, whose options are not kept."""
+        if self.mode == DownloadMode.GIF:
+            return None
+        return {
+            "raw_url": self.raw_url,
+            "mode": str(self.mode),
+            "playlist_all": self.playlist_all,
+            "mp4_profile": int(self.mp4_profile),
+            "remux_container": int(self.remux_container),
+            "only": list(self.only),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DownloadRequest:
+        return cls(
+            raw_url=str(data["raw_url"]),
+            mode=DownloadMode(data["mode"]),
+            playlist_all=bool(data["playlist_all"]),
+            mp4_profile=ProfileChoice(data["mp4_profile"]),
+            remux_container=ContainerChoice(data["remux_container"]),
+            only=tuple(str(ident) for ident in data["only"]),
+        )
+
+
+#: What the history file keeps of a job as it is.
+_SAVED_FIELDS = (
+    *("id", "kind", "mode", "title", "name", "thumb_id", "status", "stage", "progress"),
+    *("created_at", "finished_at", "summary", "error", "log_path", "output_files"),
+    "outputs_left_out",
+)
 
 
 @dataclass
@@ -153,6 +193,10 @@ class JobRecord:
     kind: str
     mode: str
     title: str
+    #: The name of the video, playlist or channel once it is known; the title is its link.
+    name: str = ""
+    #: The YouTube video whose picture stands for the job.
+    thumb_id: str | None = None
     status: str = "running"
     stage: str = "Starting..."
     progress: float | None = None
@@ -182,6 +226,8 @@ class JobRecord:
             "kind": self.kind,
             "mode": self.mode,
             "title": self.title,
+            "name": self.name,
+            "thumb_id": self.thumb_id,
             "status": self.status,
             "stage": self.stage,
             "progress": round(self.progress, 1) if self.progress is not None else None,
@@ -199,6 +245,23 @@ class JobRecord:
             data["logs"] = list(self.logs)
         return data
 
+    def to_saved(self) -> dict[str, Any]:
+        """The job as the history file keeps it."""
+        data = {name: getattr(self, name) for name in _SAVED_FIELDS}
+        data["logs"] = self.logs[-MAX_LOG_LINES:]
+        data["request"] = self.request.to_dict() if self.request is not None else None
+        return data
+
+    @classmethod
+    def from_saved(cls, data: dict[str, Any]) -> JobRecord:
+        """Rebuild a job; raises KeyError, TypeError or ValueError for a damaged one."""
+        request = data["request"]
+        return cls(
+            **{name: data[name] for name in _SAVED_FIELDS},
+            logs=[str(line) for line in data["logs"]],
+            request=DownloadRequest.from_dict(request) if request is not None else None,
+        )
+
 
 class WebJobSink:
     """OutputSink that forwards command output and parsed progress into a JobRecord."""
@@ -211,6 +274,7 @@ class WebJobSink:
         progress_offset: float = 0.0,
         progress_span: float = 100.0,
         expected_duration: float | None = None,
+        channel_total: int | None = None,
     ) -> None:
         self._manager = manager
         self._job_id = job_id
@@ -222,6 +286,10 @@ class WebJobSink:
         # Where yt-dlp is: [item, items] of each playlist it is in, the outermost first, and
         # the file of the current item. Its percentages start again at 0 for every file.
         self._lists: list[list[int]] = []
+        # yt-dlp counts each tab of a channel (Videos, Shorts, Live) from 1 again: the videos
+        # of the whole channel, and those in the tabs already done.
+        self._channel_total = channel_total
+        self._tabs_done = 0
         self._files = 1
         self._file = -1
         self._side_file = False
@@ -244,7 +312,9 @@ class WebJobSink:
             self._lists.append([0, 0])
         elif line.startswith(_YTDLP_LIST_END):
             if self._lists:
-                self._lists.pop()
+                _item, items = self._lists.pop()
+                if self._lists:
+                    self._tabs_done += items
         elif match := _YTDLP_ITEM_RE.match(line):
             if not self._lists:
                 self._lists.append([0, 0])
@@ -262,6 +332,12 @@ class WebJobSink:
     def _detail(self, line: str) -> str:
         parts = []
         item, items = self._lists[-1] if self._lists else (0, 0)
+        if self._channel_total:
+            if len(self._lists) > 1:
+                item += self._tabs_done
+                items = max(self._channel_total, self._tabs_done + items)
+            elif items != self._channel_total:
+                items = 0  # The number of a tab, not of a video.
         if items > 1:
             parts.append(f"Item {item} of {items}")
         if _YTDLP_PCT_RE.search(line):
@@ -392,6 +468,47 @@ class JobManager:
         self._order: list[str] = []
         self._subscribers: dict[str, list[queue.Queue[dict[str, Any] | None]]] = {}
         self._threads: dict[str, threading.Thread] = {}
+        self._history_path: Path | None = None
+        #: One writer at a time, and never with _lock held: writing waits for the disk.
+        self._history_lock = threading.Lock()
+
+    def use_history(self, path: Path) -> None:
+        """Show the jobs saved in ``path`` and save every job that ends there from now on."""
+        with self._lock:
+            self._history_path = path
+            for data in read_history(path):
+                try:
+                    job = JobRecord.from_saved(data)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if job.id not in self._jobs:
+                    self._jobs[job.id] = job
+                    self._order.append(job.id)
+
+    def _save_history(self) -> None:
+        with self._history_lock:
+            with self._lock:
+                path = self._history_path
+                saved = [
+                    job.to_saved()
+                    for job in (self._jobs[jid] for jid in self._order)
+                    if job.finished_at is not None
+                ]
+            if path is not None:
+                # Without a history file the download itself is still fine.
+                with contextlib.suppress(OSError):
+                    write_history(path, saved)
+
+    def clear_history(self) -> None:
+        """Forget every job that has ended. The downloaded files stay."""
+        with self._lock:
+            for jid in [jid for jid in self._order if self._jobs[jid].finished_at is not None]:
+                # A worker still leaving its line needs its record.
+                if any(jid in line for line in self._lines.values()):
+                    continue
+                self._order.remove(jid)
+                del self._jobs[jid]
+        self._save_history()
 
     def _spawn(
         self,
@@ -670,11 +787,15 @@ class JobManager:
         stage: str | None = None,
         progress: float | None = None,
         log_path: Path | None = None,
+        name: str = "",
+        thumb_id: str | None = None,
     ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return
+            job.name = name or job.name
+            job.thumb_id = thumb_id or job.thumb_id
             if stage is not None:
                 job.stage = stage
             if progress is not None:
@@ -688,6 +809,8 @@ class JobManager:
                     "status": job.status,
                     "stage": job.stage,
                     "progress": round(job.progress, 1) if job.progress is not None else None,
+                    "name": job.name,
+                    "thumb_id": job.thumb_id,
                 },
             )
 
@@ -721,6 +844,9 @@ class JobManager:
             if output_files is not None:
                 job.output_files = output_files
                 job.outputs_left_out = outputs_left_out
+                if not job.name and output_files:
+                    # "Title [id].mp4", the file of a single video.
+                    job.name = _ID_SUFFIX_RE.sub("", Path(output_files[0]["filename"]).stem)
             payload = {"type": "done", "job": job.to_dict(include_logs=False)}
             self._broadcast_terminal_locked(job_id, payload)
             self._subscribers.pop(job_id, None)
@@ -736,7 +862,7 @@ class JobManager:
                 detail_lines = [s["text"] for s in job.summary]
                 if job.error and job.error not in detail_lines:
                     detail_lines.append(job.error)
-                body = f"{job.title}\n" + "\n".join(detail_lines[:3])
+                body = f"{job.name or job.title}\n" + "\n".join(detail_lines[:3])
                 notify_event = NotificationEvent(
                     title=title_map[status],
                     message=body.strip(),
@@ -744,6 +870,7 @@ class JobManager:
                     mode=job.mode,
                 )
 
+        self._save_history()
         if notifications is not None and notify_event is not None:
             notify_async(notifications, notify_event)
 
@@ -882,6 +1009,7 @@ class JobManager:
         remux_container: ContainerChoice = ContainerChoice.MKV,
         gif_options: GifOptions | None = None,
         allow_long_gif: bool = False,
+        only: tuple[str, ...] = (),
     ) -> JobRecord:
         """Start a URL download job (Video, Audio, Archive, or URL -> GIF).
 
@@ -896,6 +1024,7 @@ class JobManager:
             remux_container=remux_container,
             gif_options=gif_options,
             allow_long_gif=allow_long_gif,
+            only=only,
         )
         return self._start_request(request, config=config, paths=paths, settings=settings)
 
@@ -924,8 +1053,15 @@ class JobManager:
             channel_archive = mode == DownloadMode.ARCHIVE and is_channel_url(url)
             if is_whole_list_url(url) and not request.playlist_all and not channel_archive:
                 raise ValidationError(t("playlist_refused"))
+        if request.only and (
+            mode == DownloadMode.GIF
+            or not (request.playlist_all and is_playlist_url(url))
+            or not all(is_video_id(ident) for ident in request.only)
+        ):
+            raise ValidationError("Videos can only be picked from a YouTube playlist or channel.")
 
         job = self._create_job("download", str(mode), url, request)
+        job.thumb_id = request.only[0] if request.only else video_id_from_url(url)
 
         def worker() -> None:
             refresh_tool_cache()
@@ -990,6 +1126,7 @@ class JobManager:
                     playlist_all=request.playlist_all,
                     mp4_profile=request.mp4_profile,
                     remux_container=request.remux_container,
+                    only=request.only,
                 )
 
         self._spawn(job.id, worker, settings.notifications)
@@ -1179,6 +1316,7 @@ class JobManager:
         playlist_all: bool,
         mp4_profile: ProfileChoice,
         remux_container: ContainerChoice,
+        only: tuple[str, ...] = (),
     ) -> None:
         archive_mode = mode == DownloadMode.ARCHIVE
         entered_url = url
@@ -1254,6 +1392,10 @@ class JobManager:
                     return
                 append_log(log_path, f"\n[WARN {_iso_now()}] Listing failed: {failure}\n")
             listing = guarded.value
+            if listing is not None:
+                self._append_log(job.id, listing.describe())
+                first = next((e.id for e in listing.entries if is_video_id(e.id)), None)
+                self._update_job(job.id, name=listing.title, thumb_id=None if only else first)
 
         key = playlist_id
         if is_channel:
@@ -1294,6 +1436,10 @@ class JobManager:
             settings=settings,
             app_dir=paths.app_dir,
         )
+        if only:
+            cmd_builder.picked_file = paths.app_dir / "cache" / f"picked-{job.id}.txt"
+            atomic_write_text(cmd_builder.picked_file, "\n".join(only) + "\n")
+            self._append_log(job.id, t("picked_count", count=len(only)))
         if mode == DownloadMode.VIDEO and mp4_profile == ProfileChoice.COMPATIBILITY:
             saved = settings.video.max_height
             cmd_builder.set_max_height(min(saved or 1080, 1080))
@@ -1311,17 +1457,26 @@ class JobManager:
             cmd = cmd_builder.build_mp3()
 
         archive_before = read_archive_ids(targets.archive_path)
-        sink = WebJobSink(self, job.id, progress_offset=0.0, progress_span=100.0)
+        sink = WebJobSink(
+            self,
+            job.id,
+            channel_total=len(listing.entries) if is_channel and listing is not None else None,
+        )
         self._update_job(job.id, stage=f"Downloading ({mode})...")
 
-        rc = run_cmd_tee(
-            cmd,
-            log_path,
-            stop_on_ban=True,
-            ban_side_files=mode == DownloadMode.ARCHIVE,
-            sink=sink,
-            cancel=job.cancel,
-        )
+        try:
+            rc = run_cmd_tee(
+                cmd,
+                log_path,
+                stop_on_ban=True,
+                ban_side_files=mode == DownloadMode.ARCHIVE,
+                sink=sink,
+                cancel=job.cancel,
+            )
+        finally:
+            if cmd_builder.picked_file is not None:
+                with contextlib.suppress(OSError):
+                    cmd_builder.picked_file.unlink()
         report = StageReport(
             (rc,),
             banned=rc == BAN_RETURN_CODE,
@@ -1332,6 +1487,8 @@ class JobManager:
         expected_ids: list[str] | None
         if is_playlist:
             expected_ids = [e.id for e in entries if e.id] if listing else None
+            if only:
+                expected_ids = list(only)
         else:
             single_id = video_id_from_url(url)
             expected_ids = [single_id] if single_id else None

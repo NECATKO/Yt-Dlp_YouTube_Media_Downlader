@@ -14,9 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Web GUI says why a download failed** (private, members only, HTTP 403...), also in notifications, and offers *Retry*. A retry uses the current settings and fetches only what is still missing.
 - **Several links can be pasted into the Web GUI at once.** Each becomes a download in the line; a refused one stays in the box with the reason. Enter still starts the download, Shift+Enter makes a new line.
 - **The Web GUI remembers the last mode, video profile and container** in the browser. The "entire list" box is not remembered.
+- **Check URL** beside *Start Download* in the Web GUI: shows the title and the number of videos and Shorts behind a link, or the length of a single video, without downloading anything. **The videos of a playlist or channel can then be picked** with their pictures, by kind (Videos, Shorts) or by title; what the chosen mode already downloaded is marked. The pictures come from YouTube directly, so none are shown when a proxy is set.
+- **The Web GUI's history outlives the program**: the last 100 finished jobs, with name and picture, are kept in `logs/web_history.json`. A failed download can still be retried after a restart. *Clear* empties the list and leaves the files alone.
+- **The number of videos found in a playlist or channel, and how many are Shorts,** is shown before the download starts.
 - **720p** as a resolution limit (`max_height`), in `config.json` and in the Web GUI.
 
+### Changed
+- **New look for the Web GUI**, and its settings are split into General, Notifications and Archive check.
+
 ### Fixed
+- **The Web GUI counted only the current tab of a channel** ("Item 2 of 13" for a channel with 13 videos and 12 Shorts), as if the Shorts had not been found. It now counts over the whole channel.
 - **A direct link to a media file (`https://.../video.mp4`) failed with "Requested format is not available"** in every mode with a resolution limit: the compatibility profile, archive mode, GIF. The limit now leaves out only what is known to be above it.
 - **`gui --lan` was ignored without a word when a Web GUI was already running**, and showed a PIN that did not work. It now says that the running one has to be stopped first and ends with exit code 1. `run-gui.sh` no longer drops its options in that case.
 - **The Web GUI showed what it meant to hide**, such as *Cancel* on a finished job and the container choice of the other profile.

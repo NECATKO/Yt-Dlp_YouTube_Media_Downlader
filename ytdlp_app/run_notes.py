@@ -148,7 +148,10 @@ def _read_lines(log_path: Path) -> list[str]:
     # them through verbatim, so splitting on "\n" alone (or letting universal newlines
     # treat "\r" as a terminator) buries the real error under hundreds of progress
     # fragments.
-    raw = log_path.read_text(encoding="utf-8", errors="replace")
+    return _split_lines(log_path.read_text(encoding="utf-8", errors="replace"))
+
+
+def _split_lines(raw: str) -> list[str]:
     return [line.strip() for line in re.split(r"[\r\n]+", raw) if line.strip()]
 
 
@@ -157,21 +160,29 @@ def failure_reason(log_path: Path) -> str:
     if not log_path.exists():
         return t("error_log_missing")
     try:
-        lines = _read_lines(log_path)
-        # Classify on the diagnostic lines rather than a positional window: a long
-        # download can push the real error thousands of progress fragments back from the
-        # end of the file.
-        failures = [line for line in lines if "ERROR:" in line or "WARNING:" in line]
-        known = _classify("\n".join(failures or lines[-200:]))
-        if known is not None:
-            return known
-        # Nothing matched a known cause: quote the last raw ERROR verbatim.
-        for line in reversed(failures):
-            if "ERROR:" in line:
-                return _quote(line)
-        return t("error_download_generic")
+        return _reason_in(_read_lines(log_path))
     except Exception:
         return t("error_log_unreadable")
+
+
+def reason_in_text(text: str) -> str:
+    """Why a yt-dlp call failed, in words for the user, read from what it printed."""
+    return _reason_in(_split_lines(text))
+
+
+def _reason_in(lines: list[str]) -> str:
+    # Classify on the diagnostic lines rather than a positional window: a long
+    # download can push the real error thousands of progress fragments back from the
+    # end of the file.
+    failures = [line for line in lines if "ERROR:" in line or "WARNING:" in line]
+    known = _classify("\n".join(failures or lines[-200:]))
+    if known is not None:
+        return known
+    # Nothing matched a known cause: quote the last raw ERROR verbatim.
+    for line in reversed(failures):
+        if "ERROR:" in line:
+            return _quote(line)
+    return t("error_download_generic")
 
 
 def item_failure_reason(log_path: Path, ids: Iterable[str]) -> tuple[str, str] | None:

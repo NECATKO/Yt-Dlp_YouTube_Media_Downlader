@@ -78,7 +78,7 @@ class EventSource {
   }
 }
 
-const server = { online: true, jobs: [], posts: [], refuse: {}, status: null };
+const server = { online: true, jobs: [], posts: [], refuse: {}, found: {}, status: null };
 async function fetch(path, options = {}) {
   if (!server.online) throw new TypeError("Failed to fetch");
   if (options.method === "POST") {
@@ -87,6 +87,7 @@ async function fetch(path, options = {}) {
     await settle();
     const error = server.refuse[asked.url];
     if (error) return { ok: false, status: 400, json: async () => ({ error }) };
+    if (server.found[asked.url]) return { ok: true, status: 200, json: async () => server.found[asked.url] };
     const id = `job${server.posts.length}`;
     return { ok: true, status: 202, json: async () => ({ job: { id } }) };
   }
@@ -170,6 +171,62 @@ const scenarios = {
     };
     await submit("https://a/3");
     report({ ...seen, hiddenAfterNextTry: element("#dl-refused").hidden });
+  },
+  async checkUrl() {
+    await boot([]);
+    server.found["https://a/1"] = { title: "<Chan>", channel: "", detail: "Videos found: 25", note: "" };
+    server.refuse["https://bad/2"] = "Private video";
+    element("#dl-url").value = "https://a/1\nhttps://bad/2";
+    const press = () => element("#dl-check").handlers.click();
+    await Promise.all([press(), press()]);
+    const box = element("#dl-checked");
+    const seen = { posts: server.posts, html: box.innerHTML, hidden: box.hidden, box: element("#dl-url").value };
+    const button = element("#dl-check");
+    report({ ...seen, disabled: button.disabled, label: button.textContent, open: openStreams() });
+  },
+  async pick() {
+    await boot([]);
+    const url = "https://youtube.com/@a";
+    const video = (id, more = {}) => ({ id, title: `T ${id}`, duration: 61, short: false, done: [], ...more });
+    const items = [video("v1"), video("v2"), video("s1", { short: true }), video("d1", { done: ["mp4"] })];
+    server.found[url] = { title: "Chan", channel: "", detail: "Videos found: 4", note: "", tab: false, items };
+    const check = async () => {
+      element("#dl-url").value = url;
+      await element("#dl-check").handlers.click();
+    };
+    const downloads = () => server.posts.filter((p) => p.path === "/api/jobs/download");
+    delete server.found[url].job;
+    await check();
+    const label = element("#dl-submit").textContent;
+    const grid = element("#picker-grid").innerHTML;
+    // Only the Shorts are shown; "none" leaves the hidden videos picked.
+    element("#picker-kinds").handlers.click({ target: { closest: () => ({ dataset: { kind: "short" } }) } });
+    const shorts = element("#picker-grid").innerHTML;
+    element("#picker-none").handlers.click();
+    element("#picker-grid").handlers.change({ target: { dataset: { id: "v2" }, checked: false } });
+    const one = element("#dl-submit").textContent;
+    // In another mode the choice stays, and what counts as downloaded changes.
+    element("card-mp3").handlers.click();
+    const otherMode = element("#dl-submit").textContent;
+    element("card-mp4").handlers.click();
+    const found = server.found[url];
+    delete server.found[url];
+    await submit(url);
+    const closed = element("#dl-picker").hidden;
+    server.found[url] = found;
+    await check();
+    delete server.found[url];
+    await submit(url);
+    server.found[url] = found;
+    await check();
+    element("#picker-none").handlers.click();
+    const emptyDisabled = element("#dl-submit").disabled;
+    element("#dl-url").handlers.input({ target: element("#dl-url") });
+    report({
+      label, one, otherMode, closed, emptyDisabled, usableAgain: !element("#dl-submit").disabled,
+      doneDisabled: /data-id="d1"\s+disabled/.test(grid), shortsShown: (shorts.match(/data-id/g) || []).length,
+      asked: downloads().map(({ playlist_all, only }) => ({ playlist_all, only: only ?? null })),
+    });
   },
   async doubleSubmit() {
     await boot([]);

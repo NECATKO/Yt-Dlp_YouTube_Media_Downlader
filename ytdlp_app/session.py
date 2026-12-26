@@ -922,6 +922,8 @@ class InteractiveSession:
                 elif self.ui.prompt_exit_on_failure():
                     return CycleOutcome.EXIT_FAILURE
             listing = guarded.value
+            if listing is not None:
+                self.ui.print(listing.describe())
 
         key = playlist_id
         if is_channel:

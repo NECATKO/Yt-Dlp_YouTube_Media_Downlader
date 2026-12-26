@@ -30,6 +30,37 @@ def test_a_refused_link_stays_with_its_reason() -> None:
     assert seen["hiddenAfterNextTry"] is True
 
 
+def test_check_url_says_what_the_links_hold_and_downloads_nothing() -> None:
+    seen = play("checkUrl")
+    assert seen["posts"] == [
+        {"path": "/api/check-url", "url": url, "mode": "mp4", "playlist_all": False}
+        for url in ("https://a/1", "https://bad/2")
+    ]
+    assert "&lt;Chan&gt;" in seen["html"]
+    assert "Videos found: 25" in seen["html"]
+    assert "Private video" in seen["html"]
+    assert seen["hidden"] is False
+    assert seen["box"] == "https://a/1\nhttps://bad/2"
+    assert (seen["disabled"], seen["label"], seen["open"]) == (False, "Check URL", [])
+
+
+def test_videos_can_be_picked_from_a_checked_list() -> None:
+    assert play("pick") == {
+        "label": "Download 3 videos",  # the one already downloaded is left out
+        "one": "Download 1 video",
+        "otherMode": "Download 2 videos",
+        "closed": True,
+        "doneDisabled": True,
+        "shortsShown": 1,
+        "asked": [
+            {"playlist_all": True, "only": ["v1"]},
+            {"playlist_all": True, "only": None},  # everything: the plain whole list
+        ],
+        "emptyDisabled": True,
+        "usableAgain": True,
+    }
+
+
 def test_a_second_press_while_sending_asks_for_nothing_twice() -> None:
     assert play("doubleSubmit") == {"posts": 1, "disabledAfter": False}
 

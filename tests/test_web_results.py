@@ -95,6 +95,20 @@ def run(tmp_path: Path) -> Runner:
     return Runner(tmp_path)
 
 
+def test_a_channel_says_how_many_videos_and_shorts_it_found(
+    monkeypatch: pytest.MonkeyPatch, ytdlp: FakeYtDlp, run: Runner
+) -> None:
+    ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]
+    ytdlp.done = ids
+    listing = PlaylistListing(
+        [PlaylistEntry(n, i, i, i, is_short=n > 1) for n, i in enumerate(ids, 1)],
+        "UCuAXFkgsw1L7xaCfnd5JJOw",
+    )
+    monkeypatch.setattr(jobs_module, "fetch_listing", lambda *_a: listing)
+    job = run("https://www.youtube.com/@Handle", playlist_all=True)
+    assert "Videos found: 3 (Shorts among them: 2)" in "\n".join(job["logs"])
+
+
 def names(job: dict[str, Any]) -> list[str]:
     return [out["filename"] for out in job["output_files"]]
 

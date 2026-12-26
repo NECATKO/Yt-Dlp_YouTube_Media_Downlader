@@ -10,10 +10,10 @@ from ytdlp_app.web.jobs import JobManager, WebJobSink
 
 
 class Bar:
-    def __init__(self) -> None:
+    def __init__(self, channel_total: int | None = None) -> None:
         self.manager = JobManager()
         self.job = self.manager._create_job("download", "mp4", "title")
-        self.sink = WebJobSink(self.manager, self.job.id)
+        self.sink = WebJobSink(self.manager, self.job.id, channel_total=channel_total)
 
     def __call__(self, *lines: str) -> float:
         for line in lines:
@@ -63,6 +63,24 @@ def test_the_tabs_of_a_channel_share_the_bar(bar: Bar) -> None:
     assert bar("[download] Downloading item 2 of 2") == pytest.approx(25.0)
     bar("[download] Finished downloading playlist: Chan - Videos")
     assert bar("[download] Downloading item 2 of 2") == pytest.approx(50.0)
+
+
+def test_a_channel_counts_its_videos_over_all_tabs() -> None:
+    bar = Bar(channel_total=25)
+    bar("[download] Downloading playlist: Chan", "[download] Downloading item 1 of 2")
+    assert bar.detail == ""  # the tab's number, not a video's
+    bar("[download] Downloading playlist: Chan - Videos", "[download] Downloading item 13 of 13")
+    assert bar.detail == "Item 13 of 25"
+    bar("[download] Finished downloading playlist: Chan - Videos")
+    bar("[download] Downloading item 2 of 2")
+    bar("[download] Downloading playlist: Chan - Shorts", "[download] Downloading item 1 of 12")
+    assert bar.detail == "Item 14 of 25"
+
+
+def test_a_channel_with_one_tab_counts_as_before() -> None:
+    bar = Bar(channel_total=13)
+    bar("[download] Downloading playlist: Chan - Videos", "[download] Downloading item 2 of 13")
+    assert bar.detail == "Item 2 of 13"
 
 
 def test_a_subtitle_file_does_not_count_as_the_video(bar: Bar) -> None:
