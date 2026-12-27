@@ -536,6 +536,8 @@ class JobManager:
 
         thread = threading.Thread(target=run, name=f"job-{job_id}", daemon=True)
         with self._lock:
+            for jid in [jid for jid, old in self._threads.items() if not old.is_alive()]:
+                del self._threads[jid]
             self._threads[job_id] = thread
             job = self._jobs[job_id]
             line = self._lines.setdefault(job.kind, [])
@@ -543,7 +545,8 @@ class JobManager:
             if len(line) > 1:
                 job.status = "queued"
                 job.stage = "Waiting for the jobs before it (one runs at a time)..."
-        thread.start()
+            # Under the lock: a thread listed but not started looks like a finished one.
+            thread.start()
 
     def _wait_for_turn(self, job_id: str) -> bool:
         """Block until the job is first in its line; False if it ended while waiting."""

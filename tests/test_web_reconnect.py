@@ -70,3 +70,29 @@ def test_the_running_job_is_followed_not_the_newest_in_line() -> None:
 
 def test_a_waiting_job_that_starts_changes_its_badge() -> None:
     assert play("turn") == {"badge": "running"}
+
+
+def test_a_marked_time_rounds_over_to_the_next_second() -> None:
+    assert play("markTrim")["marked"] == [
+        "00:13.0",
+        "01:00.0",
+        "01:00:00.0",
+        "00:12.9",
+        "00:12",
+        "00:12",
+    ]
+
+
+def test_the_saved_custom_gif_values_start_both_forms() -> None:
+    seen = play("savedCustomGif")
+    assert seen["start"] == {"url": [24, ""], "local": [24, ""]}
+    assert seen["url"] == ["30", ""]
+    assert seen["local"] == [10, 320]
+
+
+def test_saving_one_settings_form_keeps_unsaved_changes_in_the_other() -> None:
+    assert play("twoSettingsForms") == {
+        "folder": "/unsaved",
+        "topic": "unsaved-topic",
+        "saved": "/saved",
+    }

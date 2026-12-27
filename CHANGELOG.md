@@ -35,6 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Web GUI's progress bar stopped at 99.5% after the first file.** It now covers every item of a playlist and every file of an item.
 - **A first launch said that `config.json` "was updated to the current format"** although there was no such file yet. The message now appears only when an older configuration was really brought up to date.
 - **`settings.example.json` was missing from the portable ZIP**, although the README in it points to that file. The release job packs it, and a test compares the README with the packed files.
+- **A phone or another remote client of the Web GUI could download from addresses in 100.64.0.0/10** (Tailscale, carrier NAT), which the check for local addresses did not know.
+- **A PIN with letters such as "ş" broke the request and was not counted as a failed attempt.** Many attempts sent at once could also get past the limit of ten.
+- **An invalid value in the Web GUI's settings replaced the saved one with the default.** The saved one is now kept. If the file cannot be written, the running program no longer uses the new values either.
+- **`gui --host ::1` and `--host ::` did not start.** `::` listens on IPv4 too.
+- **A number of hundreds of digits in `config.json`, or a folder such as `~nosuchuser/x`, stopped the program from starting.**
+- **`install.sh` did not recognise Alpine (musl)** and downloaded a runtime that cannot run there.
+- **Web GUI, smaller ones**: the saved FPS and width of a custom GIF reach the GIF forms, saving the notifications keeps unsaved general settings (and the other way round), a time marked at 12.97 s reads `00:13.0` instead of `00:12.10`, and an address with a NUL byte gets status 400.
+- **Finished GIFs could be read by their owner only** on Linux. They now have the permissions of any other new file.
+- **Ctrl+C before the first prompt ended with exit code 0** instead of 130; a desktop shortcut that cannot be created is explained instead of ending in a crash log; "Web GUI stopped" is no longer shown when an already running one was only opened; a region block is named also for a single video; log lines on Windows no longer end in a doubled carriage return.
 
 ## [0.5.1] - 2026-12-24
 

@@ -7,11 +7,13 @@ cancellation.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
@@ -513,13 +515,13 @@ def looks_like_local_video(raw: str, base: Path | None = None) -> Path | None:
     low = cleaned.lower()
     if low.startswith(("http://", "https://")):
         return None
-    candidate = Path(cleaned).expanduser()
-    if base is not None and not candidate.is_absolute():
-        candidate = base / candidate
     try:
+        candidate = Path(cleaned).expanduser()
+        if base is not None and not candidate.is_absolute():
+            candidate = base / candidate
         if candidate.is_file():
             return candidate
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: "~name" of an unknown account
         return None
     return None
 
@@ -535,7 +537,10 @@ def validate_local_video(raw: str, base: Path | None = None) -> Path:
         raise ValidationError("Video file path cannot be empty")
     if "\x00" in cleaned:
         raise ValidationError("Video file path contains null bytes")
-    candidate = Path(cleaned).expanduser()
+    try:
+        candidate = Path(cleaned).expanduser()
+    except RuntimeError as ex:
+        raise ValidationError(f"Unknown home folder in path: {cleaned}") from ex
     if base is not None and not candidate.is_absolute():
         candidate = base / candidate
     try:
@@ -708,7 +713,7 @@ def _claim_output_path(preferred: Path) -> Path:
     counter = 1
     while True:
         try:
-            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         except FileExistsError:
             candidate = preferred.with_name(f"{preferred.stem}_{counter}{preferred.suffix}")
             counter += 1
@@ -835,6 +840,10 @@ def convert_video_to_gif(
                 raise GifError(f"FFmpeg GIF encoding failed (exit code {rc2})")
 
             target = _claim_output_path(target)
+            # mkstemp made the work file private. The placeholder has the mode any new file
+            # gets here (umask, folder defaults); os.umask cannot be read without setting it.
+            with contextlib.suppress(OSError):
+                work.chmod(stat.S_IMODE(target.stat().st_mode))
             try:
                 work.replace(target)
             except OSError:

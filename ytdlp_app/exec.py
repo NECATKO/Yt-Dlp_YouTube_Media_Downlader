@@ -477,7 +477,9 @@ def run_cmd_tee(
                         out.progress(line)
                     else:
                         out.write(colorize_line(line), end="")
-                    f.write(line)
+                    # Text mode writes "\n" as the system's line ending: a "\r\n" passed on
+                    # as it is would become "\r\r\n" on Windows.
+                    f.write(line[:-2] + "\n" if line.endswith("\r\n") else line)
 
                     signal_seen = (
                         detect_ban_signal(line, side_files=ban_side_files) if stop_on_ban else None

@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._version import __version__
 from ..archive_audit import apply_repair, audit_all, plan_repair
-from ..config import normalize_user_path, save_config, save_settings, to_config_path
+from ..config import normalize_user_path, save_settings, to_config_path
 from ..exceptions import ValidationError
 from ..gif import (
     PRESET_SPECS,
@@ -95,6 +95,8 @@ _MAX_UPLOADS = 16
 _MAX_PREVIEWS = 64
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+#: Shared address space (CGNAT), which Tailscale uses. The ipaddress module does not count
+#: it as private.
 _TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
 #: Headers a reverse proxy adds. One that rewrites Host to the upstream address (nginx
 #: does by default) is told from the local browser by these alone.
@@ -205,6 +207,14 @@ def _extract_host(host_header: str) -> str:
     return raw[1:].split("]", 1)[0] if raw.startswith("[") else raw.split(":", 1)[0]
 
 
+def _same_secret(supplied: str, expected: str) -> bool:
+    """Compare in constant time; compare_digest itself refuses non-ASCII text."""
+    # surrogatepass: JSON may carry a lone surrogate, which plain UTF-8 cannot encode.
+    return secrets.compare_digest(
+        supplied.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+    )
+
+
 def _is_loopback_ip(ip_text: str) -> bool:
     if ip_text in _LOOPBACK_HOSTS:
         return True
@@ -268,6 +278,7 @@ def _blocked_remote_target(url: str) -> bool:
             or addr.is_reserved
             or addr.is_multicast
             or addr.is_unspecified
+            or (isinstance(addr, ipaddress.IPv4Address) and addr in _TAILSCALE_NET)
         ):
             return True
     return False
@@ -432,6 +443,8 @@ class WebAppState:
     previews: dict[str, Path] = field(default_factory=dict)
     failed_pins: dict[str, list[float]] = field(default_factory=dict)
     tools_refreshed_at: float = 0.0
+    #: serve_web_gui opened a server that already ran instead of starting this one.
+    reused_running: bool = False
     shutdown_requested: threading.Event = field(default_factory=threading.Event)
     #: Ends a running "Check URL" when the server stops.
     stop_checks: threading.Event = field(default_factory=threading.Event)
@@ -457,36 +470,25 @@ class WebAppState:
         for ip in stale:
             del self.failed_pins[ip]
 
-    def check_pin_rate_limit(self, client_ip: str) -> bool:
-        """Return True if ``client_ip`` is allowed to try a PIN, False if rate-limited."""
+    def try_pin(self, client_ip: str, supplied: str) -> bool | None:
+        """Whether ``supplied`` is the PIN; None, without looking, for a rate-limited client.
+
+        The limit is checked and the failure counted under one lock: requests sent at
+        the same time must not all pass the check before the first one is counted.
+        """
         now = time.monotonic()
         with self.lock:
             self._prune_failed_pins_locked(now)
             recent = [
                 t for t in self.failed_pins.get(client_ip, []) if now - t < _PIN_WINDOW_SECONDS
             ]
-            if recent:
-                self.failed_pins[client_ip] = recent
-            else:
+            if len(recent) >= _PIN_MAX_FAILURES:
+                return None
+            if _same_secret(supplied, self.access_pin):
                 self.failed_pins.pop(client_ip, None)
-            return len(recent) < _PIN_MAX_FAILURES
-
-    def record_pin_failure(self, client_ip: str) -> None:
-        now = time.monotonic()
-        with self.lock:
-            self._prune_failed_pins_locked(now)
-            recent = [
-                t for t in self.failed_pins.get(client_ip, []) if now - t < _PIN_WINDOW_SECONDS
-            ]
-            recent.append(now)
-            self.failed_pins[client_ip] = recent
-
-    def record_pin_success(self, client_ip: str) -> None:
-        """Clear this client's failures once it proves it knows the PIN."""
-        now = time.monotonic()
-        with self.lock:
-            self.failed_pins.pop(client_ip, None)
-            self._prune_failed_pins_locked(now)
+                return True
+            self.failed_pins[client_ip] = [*recent, now]
+            return False
 
     def phone_payload(self) -> dict[str, Any]:
         with self.lock:
@@ -649,7 +651,17 @@ class _WebHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, server_address: tuple[str, int], state: WebAppState) -> None:
         self.app_state = state
+        if _is_ipv6_literal(server_address[0]):
+            self.address_family = socket.AF_INET6
         super().__init__(server_address, _RequestHandler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            # "::" stands for every interface, IPv4 included. Linux does that by default,
+            # Windows does not; a system that cannot keeps to IPv6.
+            with contextlib.suppress(OSError, AttributeError):
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
 
 
 class _RequestHandler(BaseHTTPRequestHandler):
@@ -670,8 +682,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
         return True
 
     def _client_ip(self) -> str:
-        addr = self.client_address[0] if self.client_address else ""
-        return str(addr)
+        addr = str(self.client_address[0]) if self.client_address else ""
+        # How a server bound to "::" sees an IPv4 client.
+        return addr.removeprefix("::ffff:") if "." in addr else addr
 
     def _is_local_client(self) -> bool:
         """Whether the request comes from a program on this machine, for itself.
@@ -705,7 +718,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return False
         with self.state.lock:
             expected = self.state.auth_cookie_value
-        return secrets.compare_digest(morsel.value, expected)
+        return _same_secret(morsel.value, expected)
 
     def _status(self) -> dict[str, Any]:
         """The status, and whether this client may use what only works on this computer."""
@@ -728,7 +741,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _check_csrf(self) -> bool:
         token = self.headers.get("X-Session-Token", "")
-        if not token or not secrets.compare_digest(token, self.state.session_token):
+        if not token or not _same_secret(token, self.state.session_token):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid or missing session token"})
             return False
         return True
@@ -873,6 +886,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/static/"):
             rel = urllib.parse.unquote(path[len("/static/") :])
+            if "\x00" in rel:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid static path"})
+                return
             try:
                 target = ensure_within(STATIC_DIR, STATIC_DIR / rel)
             except ValidationError:
@@ -930,7 +946,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/gifs/"):
             name = urllib.parse.unquote(path[len("/api/gifs/") :])
-            if not name or "/" in name or "\\" in name:
+            if not name or any(char in name for char in "/\\\x00"):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid GIF name"})
                 return
             gifs_dir = self.state.gifs_dir
@@ -1073,7 +1089,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path.startswith("/api/gifs/"):
             name = urllib.parse.unquote(path[len("/api/gifs/") :])
-            if not name or "/" in name or "\\" in name:
+            if not name or any(char in name for char in "/\\\x00"):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid GIF name"})
                 return
             gifs_dir = self.state.gifs_dir
@@ -1484,21 +1500,17 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if not self.state.allow_lan:
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Remote access is disabled"})
             return
-        client_ip = self._client_ip()
-        if not self.state.check_pin_rate_limit(client_ip):
+        supplied = str(body.get("pin") or "").strip()
+        accepted = self.state.try_pin(self._client_ip(), supplied)
+        if accepted is None:
             self._send_json(
                 HTTPStatus.TOO_MANY_REQUESTS,
                 {"error": "Too many failed attempts. Wait a few minutes."},
             )
             return
-        supplied = str(body.get("pin") or "").strip()
-        with self.state.lock:
-            expected = self.state.access_pin
-        if not supplied or not secrets.compare_digest(supplied, expected):
-            self.state.record_pin_failure(client_ip)
+        if not accepted:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid PIN"})
             return
-        self.state.record_pin_success(client_ip)
         payload = json.dumps({"ok": True}).encode("utf-8")
         self._send_bytes(
             HTTPStatus.OK,
@@ -1540,11 +1552,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if isinstance(folders, dict):
                 v_raw = folders.get("videos_dir")
                 m_raw = folders.get("music_dir")
-                if isinstance(v_raw, str) and v_raw.strip() and "\x00" not in v_raw:
-                    new_vdir = normalize_user_path(v_raw.strip(), base)
-                if isinstance(m_raw, str) and m_raw.strip() and "\x00" not in m_raw:
-                    new_mdir = normalize_user_path(m_raw.strip(), base)
+                try:
+                    if isinstance(v_raw, str) and v_raw.strip() and "\x00" not in v_raw:
+                        new_vdir = normalize_user_path(v_raw.strip(), base)
+                    if isinstance(m_raw, str) and m_raw.strip() and "\x00" not in m_raw:
+                        new_mdir = normalize_user_path(m_raw.strip(), base)
+                except ValidationError as ex:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(ex)})
+                    return
 
+            saved = self.state.settings.to_dict()
             merged = self.state.settings.to_dict()
             incoming = body.get("settings")
             if isinstance(incoming, dict):
@@ -1564,18 +1581,32 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
             issues: list[SettingsIssue] = []
             validated = AppSettings.from_dict(merged, issues)
+            # An unusable value must not cost the user the one saved before: keep that one,
+            # not the default from_dict falls back to.
+            for number, issue in enumerate(issues):
+                section_key, _, key = issue.field.partition(".")
+                if issue.fallback is not None and key in saved.get(section_key, {}):
+                    merged[section_key][key] = saved[section_key][key]
+                    # Not the value itself: it may be a token or a proxy password.
+                    issues[number] = replace(issue, fallback="the saved value")
+            if issues:
+                validated = AppSettings.from_dict(merged)
 
+            # Memory follows only once the file is written.
+            new_cfg = {
+                **self.state.cfg,
+                "videos_dir": to_config_path(new_vdir, base),
+                "music_dir": to_config_path(new_mdir, base),
+            }
             try:
                 new_vdir.mkdir(parents=True, exist_ok=True)
                 new_mdir.mkdir(parents=True, exist_ok=True)
-                self.state.cfg["videos_dir"] = to_config_path(new_vdir, base)
-                self.state.cfg["music_dir"] = to_config_path(new_mdir, base)
-                save_config(self.state.paths.config_file, self.state.cfg)
-                save_settings(self.state.paths.config_file, self.state.cfg, validated)
+                save_settings(self.state.paths.config_file, new_cfg, validated)
             except OSError as ex:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(ex)})
                 return
 
+            self.state.cfg.update(new_cfg)
             self.state.user_config = UserConfig(
                 app=self.state.user_config.app,
                 videos_dir=new_vdir,
@@ -1728,7 +1759,7 @@ def running_gui_status(host: str, port: int, *, timeout: float = 0.5) -> dict[st
     """The status of the Web GUI server answering on ``host:port``, or None without one."""
     if port <= 0:
         return None
-    url = f"http://{host}:{port}/api/status"
+    url = f"{gui_url(host, port)}api/status"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             if resp.status != HTTPStatus.OK:
@@ -1777,6 +1808,18 @@ def browser_address(host: str) -> str:
     return DEFAULT_HOST if host in ("0.0.0.0", "::", "") else host
 
 
+def _is_ipv6_literal(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).version == 6
+    except ValueError:
+        return False
+
+
+def gui_url(host: str, port: int) -> str:
+    """The address of the page served on ``host:port``; an IPv6 literal goes in brackets."""
+    return f"http://[{host}]:{port}/" if _is_ipv6_literal(host) else f"http://{host}:{port}/"
+
+
 def serve_web_gui(
     state: WebAppState,
     *,
@@ -1793,7 +1836,8 @@ def serve_web_gui(
     """
     local_check_host = browser_address(host)
     if reuse_running and port > 0 and is_gui_running(local_check_host, port):
-        url = f"http://{local_check_host}:{port}/"
+        state.reused_running = True
+        url = gui_url(local_check_host, port)
         if callable(on_ready):
             on_ready(url)
         if open_browser:
@@ -1804,8 +1848,7 @@ def serve_web_gui(
     raw_host, actual_port = server.server_address[:2]
     actual_host = raw_host.decode("ascii") if isinstance(raw_host, bytes | bytearray) else raw_host
     state.bound_port = int(actual_port)
-    browser_host = browser_address(actual_host)
-    url = f"http://{browser_host}:{actual_port}/"
+    url = gui_url(browser_address(actual_host), int(actual_port))
     if callable(on_ready):
         on_ready(url)
     if open_browser:

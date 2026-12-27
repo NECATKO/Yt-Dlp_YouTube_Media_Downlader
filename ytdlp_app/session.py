@@ -329,7 +329,8 @@ class InteractiveSession:
             self.config = state.user_config
             self.settings = state.settings
             register_proxy(self.settings.download.proxy)
-        self.ui.print(paint(t("web_stopped"), Colors.YELLOW))
+        if not state.reused_running:
+            self.ui.print(paint(t("web_stopped"), Colors.YELLOW))
 
     def _ask_gif_options(self, *, allow_keep_source: bool = False) -> GifOptions:
         """Prompt the user for GIF preset (or custom FPS/width) and optional trim range."""

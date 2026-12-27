@@ -42,10 +42,10 @@ _CHANNEL_KINDS = ("channel", "c", "user")
 _SINGLE_VIDEO_TABS = ("live",)
 
 # YouTube channel ids: "UC" followed by 22 URL-safe base64 characters.
-_CHANNEL_ID_PATTERN = re.compile(r"^UC[\w-]{22}$")
+_CHANNEL_ID_PATTERN = re.compile(r"^UC[\w-]{22}\Z")
 
 # A YouTube video id: 11 URL-safe base64 characters.
-_VIDEO_ID_PATTERN = re.compile(r"^[\w-]{11}$")
+_VIDEO_ID_PATTERN = re.compile(r"^[\w-]{11}\Z")
 
 # Words YouTube puts where an embed address has the video id ("/embed/videoseries?list=...");
 # they happen to look like one.

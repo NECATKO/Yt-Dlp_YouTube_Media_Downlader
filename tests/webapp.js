@@ -85,6 +85,9 @@ async function fetch(path, options = {}) {
     const asked = JSON.parse(options.body);
     server.posts.push({ path, ...asked });
     await settle();
+    if (path === "/api/settings") {
+      return { ok: true, status: 200, json: async () => ({ issues: [], status: server.status }) };
+    }
     const error = server.refuse[asked.url];
     if (error) return { ok: false, status: 400, json: async () => ({ error }) };
     if (server.found[asked.url]) return { ok: true, status: 200, json: async () => server.found[asked.url] };
@@ -151,6 +154,11 @@ const click = (list, dataset) =>
 const media = (filename, more = {}) => ({
   kind: "media", filename, output: `/v/${filename}`, size_bytes: 2 * 1024 * 1024,
   url: "/api/jobs/a/files/0", download_url: "/api/jobs/a/files/0?download=1", ...more,
+});
+
+const fullStatus = (gif) => ({
+  version: "1", tools: {}, folders: { videos_dir: "/saved" }, allow_lan: false, local_client: true,
+  settings: { video: {}, audio: { audio_format: "mp3" }, gif, download: {}, notifications: {} },
 });
 
 const scenarios = {
@@ -322,6 +330,39 @@ const scenarios = {
       seen.push(element("body").classes.has("local-client"));
     }
     report({ here: seen[0], phone: seen[1] });
+  },
+  async markTrim() {
+    await boot([]);
+    const marked = [];
+    for (const at of [12.97, 59.96, 3599.99, 12.94, 12, 12.02]) {
+      element("#local-video-player").currentTime = at;
+      element("#btn-mark-start").handlers.click();
+      marked.push(element("#local-gif-start").value);
+    }
+    report({ marked });
+  },
+  async savedCustomGif() {
+    server.status = fullStatus({ preset: "balanced", fps: 24, width: null });
+    await boot([]);
+    const read = (scope) => [element(`#${scope}-gif-fps`).value, element(`#${scope}-gif-width`).value];
+    const start = { url: read("url"), local: read("local") };
+    // What the user typed is kept when the settings are saved meanwhile.
+    element("#url-gif-fps").value = "30";
+    element("#url-gif-fps").handlers.input();
+    server.status = fullStatus({ preset: "balanced", fps: 10, width: 320 });
+    await element("#settings-form").handlers.submit({ preventDefault() {} });
+    report({ start, url: read("url"), local: read("local") });
+  },
+  // Each settings form saves only itself; the other one may hold unsaved changes.
+  async twoSettingsForms() {
+    server.status = fullStatus({ preset: "balanced", fps: 15, width: null });
+    await boot([]);
+    element("#set-videos-dir").value = "/unsaved";
+    await element("#notif-form").handlers.submit({ preventDefault() {} });
+    const folder = element("#set-videos-dir").value;
+    element("#notif-ntfy-topic").value = "unsaved-topic";
+    await element("#settings-form").handlers.submit({ preventDefault() {} });
+    report({ folder, topic: element("#notif-ntfy-topic").value, saved: element("#set-videos-dir").value });
   },
   async retry() {
     await boot([job("a", "running")]);
