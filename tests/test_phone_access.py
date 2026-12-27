@@ -374,9 +374,10 @@ class TestPhoneAuthAndEndpoints:
 
         # A successful login clears that client's failures, and stale IPs are pruned.
         state.failed_pins["192.168.1.200"] = [0.0]
-        state.record_pin_success("192.168.1.77")
+        state.failed_pins["192.168.1.77"].pop()
+        assert state.try_pin("192.168.1.77", "654321") is True
         assert "192.168.1.77" not in state.failed_pins
-        state.check_pin_rate_limit("192.168.1.201")
+        state.try_pin("192.168.1.201", "654321")
         assert "192.168.1.200" not in state.failed_pins
 
     def test_qr_quick_link_keeps_pin_in_the_fragment(self, monkeypatch, tmp_path: Path) -> None:

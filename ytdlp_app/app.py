@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ from .config import (
     save_settings,
     to_config_path,
 )
+from .exceptions import ValidationError
 from .i18n import t
 from .logging_utils import Colors, log_error, now_stamp, paint
 from .models import AppPaths, UserConfig
@@ -102,7 +104,8 @@ def _folders_for_audit(
     def pick(key: str, fallback: Path) -> Path:
         value = cfg.get(key)
         if isinstance(value, str) and value.strip() and "\x00" not in value:
-            return normalize_user_path(value.strip(), app_dir)
+            with contextlib.suppress(ValidationError):
+                return normalize_user_path(value.strip(), app_dir)
         return fallback
 
     return pick("videos_dir", default_videos), pick("music_dir", default_music)
@@ -123,6 +126,7 @@ def _gui_command(
         DEFAULT_PORT,
         WebAppState,
         browser_address,
+        gui_url,
         open_url_in_browser,
         running_gui_status,
         serve_web_gui,
@@ -173,7 +177,7 @@ def _gui_command(
     # pretend that they did.
     running = running_gui_status(browser_address(bind_host), parsed.port)
     if running is not None:
-        url = f"http://{browser_address(bind_host)}:{parsed.port}/"
+        url = gui_url(browser_address(bind_host), parsed.port)
         if allow_lan and not running.get("allow_lan"):
             ui.print(paint(t("web_running_without_lan", url=url), Colors.RED, Colors.BOLD))
             return 1
@@ -243,7 +247,8 @@ def _gui_command(
         open_browser=not parsed.no_browser,
         on_ready=announce,
     )
-    ui.print(paint(t("web_stopped"), Colors.YELLOW))
+    if not state.reused_running:
+        ui.print(paint(t("web_stopped"), Colors.YELLOW))
     return code
 
 
@@ -299,7 +304,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             launcher_dir = portable_dir or Path(__file__).resolve().parent.parent
             try:
                 shortcut_path = create_desktop_shortcut(launcher_dir)
-            except FileNotFoundError as ex:
+            except (OSError, RuntimeError, subprocess.SubprocessError) as ex:
                 ui.print(paint(str(ex), Colors.RED))
                 return 1
             ui.print(paint(f"Desktop shortcut created: {shortcut_path}", Colors.GREEN, Colors.BOLD))
@@ -344,7 +349,7 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     except (KeyboardInterrupt, EOFError):
         ui.print(f"\n>>> {t('status_cancelled')} (Ctrl+C).")
-        return 0
+        return 130
     except Exception as ex:
         # If something crashes before session loop or outside of it there is no
         # session log yet, so open a dedicated crash log to keep the traceback.

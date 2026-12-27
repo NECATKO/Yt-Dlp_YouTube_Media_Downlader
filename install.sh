@@ -57,7 +57,8 @@ linux_platform_key() {
         *) die "The portable runtime supports x86_64 and aarch64 Linux, not $arch." ;;
     esac
     # The pinned builds link against glibc; musl systems (Alpine) cannot run them.
-    if ldd --version 2>&1 | grep -qi musl; then
+    # musl's ldd names itself but exits with 1, which pipefail would take for "no match".
+    if (ldd --version 2>&1 || true) | grep -qi musl; then
         die "musl-based systems (such as Alpine) are not supported by the portable runtime."
     fi
     echo "linux-$arch"

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .atomic import atomic_write_text
+from .exceptions import ValidationError
 from .i18n import t
 from .logging_utils import Colors, console_print, paint
 from .settings import LEGACY_TEMPLATES, AppSettings, OutputSettings, SettingsIssue
@@ -45,6 +46,9 @@ def normalize_user_path(s: str, base: Path | None = None) -> Path:
     Returns:
         A Path object with all variables and references expanded.
 
+    Raises:
+        ValidationError: ``~name`` names an account whose home folder is not known.
+
     Example:
         >>> normalize_user_path("~/Downloads")
         PosixPath('/home/user/Downloads')
@@ -52,7 +56,10 @@ def normalize_user_path(s: str, base: Path | None = None) -> Path:
         WindowsPath('C:/Users/User/Videos')
     """
     expanded = os.path.expandvars(s)
-    path = Path(expanded).expanduser()
+    try:
+        path = Path(expanded).expanduser()
+    except RuntimeError as ex:
+        raise ValidationError(f"Unknown home folder in path: {s}") from ex
     if base is not None and s and not path.is_absolute():
         return base / path
     return path
@@ -284,15 +291,16 @@ def delete_config(config_file: Path) -> None:
         config_file.unlink()
 
 
-def _folder_setting(ui: UI, cfg: dict[str, Any], key: str) -> str:
+def _folder_setting(ui: UI, cfg: dict[str, Any], key: str, base: Path) -> Path | None:
     """Read a folder setting; anything but a usable path string counts as not set."""
     value = cfg.get(key)
     if value is None or value == "":
-        return ""
+        return None
     if isinstance(value, str) and value.strip() and "\x00" not in value:
-        return value.strip()
+        with contextlib.suppress(ValidationError):
+            return normalize_user_path(value.strip(), base)
     ui.print(paint(t("config_folder_invalid", field=key), Colors.YELLOW))
-    return ""
+    return None
 
 
 def ensure_dirs_interactive(
@@ -308,11 +316,8 @@ def ensure_dirs_interactive(
     base = config_file.parent
     def_videos, def_music = default_dirs(base if portable else None)
 
-    v_raw = _folder_setting(ui, existing_cfg, "videos_dir")
-    m_raw = _folder_setting(ui, existing_cfg, "music_dir")
-
-    videos_dir = normalize_user_path(v_raw, base) if v_raw else None
-    music_dir = normalize_user_path(m_raw, base) if m_raw else None
+    videos_dir = _folder_setting(ui, existing_cfg, "videos_dir", base)
+    music_dir = _folder_setting(ui, existing_cfg, "music_dir", base)
 
     def announce_paths(v_dir: Path, m_dir: Path) -> None:
         ui.print(paint(t("config_using"), Colors.CYAN))
@@ -332,10 +337,14 @@ def ensure_dirs_interactive(
     def ask_path(prompt: str, default: Path) -> Path:
         ui.print("\n" + paint(prompt, Colors.CYAN))
         ui.print(paint(t("config_default", path=default), Colors.YELLOW))
-        s = ui.ask_text(paint(t("config_path_prompt"), Colors.GREEN))
-        if not s:
-            return default
-        return normalize_user_path(s, base)
+        while True:
+            s = ui.ask_text(paint(t("config_path_prompt"), Colors.GREEN))
+            if not s:
+                return default
+            try:
+                return normalize_user_path(s, base)
+            except ValidationError as ex:
+                ui.print(paint(str(ex), Colors.RED))
 
     videos_dir = ask_path(t("config_videos_prompt"), videos_dir or def_videos)
     music_dir = ask_path(t("config_music_prompt"), music_dir or def_music)

@@ -126,14 +126,13 @@ def _number(
         return default
     value = section[key]
     number: float | None = None
-    if not isinstance(value, bool):
-        if isinstance(value, int | float):
+    readable = isinstance(value, int | float) or (strings and isinstance(value, str))
+    if readable and not isinstance(value, bool):
+        # OverflowError: JSON sets no limit to the size of a whole number.
+        try:
             number = float(value)
-        elif strings and isinstance(value, str):
-            try:
-                number = float(value)
-            except ValueError:
-                number = None
+        except (ValueError, OverflowError):
+            number = None
     if number is None or not math.isfinite(number) or not low <= number <= high:
         _report(
             issues, path, f"expected a number from {low:g} to {high:g}, found {value!r}", default
@@ -155,15 +154,14 @@ def _retries(
     if isinstance(value, str) and value.strip().lower() in _INFINITE_SPELLINGS:
         return "infinite"
     number: float | None = None
-    if not isinstance(value, bool):
-        if isinstance(value, int):
+    readable = isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit())
+    if readable and not isinstance(value, bool):
+        # isdigit() also passes "²", which is not a number: float() decides. It overflows
+        # on a whole number of hundreds of digits.
+        try:
             number = float(value)
-        elif isinstance(value, str) and value.strip().isdigit():
-            # isdigit() also passes "²", which is not a number: float() decides.
-            try:
-                number = float(value.strip())
-            except ValueError:
-                number = None
+        except (ValueError, OverflowError):
+            number = None
     if number is None or not 0 <= number <= MAX_RETRIES:
         _report(
             issues, path, f"expected 0-{MAX_RETRIES} or 'infinite', found {value!r}", "infinite"
@@ -243,7 +241,10 @@ def _optional_text(
     if isinstance(value, str) and not value.strip():
         return None
     if numeric and isinstance(value, int | float) and not isinstance(value, bool):
-        value = str(int(value)) if float(value).is_integer() else None
+        try:
+            value = str(int(value)) if float(value).is_integer() else None
+        except OverflowError:
+            value = None
     text = check(value)
     if text is None:
         _report(issues, path, f"unusable value {section[key]!r}", "unset")

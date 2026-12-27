@@ -116,6 +116,14 @@ def _classify(diagnostics: str) -> str | None:
     # useful message.
     if "copyright" in low:
         return t("error_copyright")
+    # Also before it, for the same reason: "Video unavailable. The uploader has not made
+    # this video available in your country".
+    if (
+        "not available in your country" in diagnostics
+        or "not made this video available in your country" in diagnostics
+        or "geo restricted" in low
+    ):
+        return t("error_region_blocked")
     if "Video unavailable" in diagnostics:
         return t("error_unavailable")
     if "Private video" in diagnostics:
@@ -128,8 +136,6 @@ def _classify(diagnostics: str) -> str | None:
         return t("error_age_restricted")
     if "Unsupported URL" in diagnostics:
         return t("error_unsupported_url")
-    if "not available in your country" in diagnostics or "geo restricted" in low:
-        return t("error_region_blocked")
     if (
         "Name or service not known" in diagnostics
         or "Temporary failure in name resolution" in diagnostics

@@ -9,6 +9,7 @@
     downloadMode: "mp4",
     presets: { url: "balanced", local: "balanced" },
     presetsTouched: { url: false, local: false },
+    customTouched: { url: false, local: false }, // FPS or width typed in by the user
     localSource: null, // { type: "upload" | "path", uploadId?, path?, filename, info }
     activeJobId: null,
     activeEventSource: null,
@@ -53,12 +54,13 @@
 
   function formatTime(secs) {
     if (!Number.isFinite(secs) || secs < 0) return "00:00";
-    const whole = Math.floor(secs);
-    const frac = secs - whole;
+    // Rounded first: 12.97 is 13.0, not "12" and "10" tenths.
+    const tenths = Math.round(secs * 10);
+    const whole = Math.floor(tenths / 10);
     const h = Math.floor(whole / 3600);
     const m = Math.floor((whole % 3600) / 60);
     const s = whole % 60;
-    const fracStr = frac >= 0.05 ? `.${Math.round(frac * 10)}` : "";
+    const fracStr = secs % 1 >= 0.05 ? `.${tenths % 10}` : "";
     const mm = String(m).padStart(2, "0");
     const ss = String(s).padStart(2, "0");
     return h > 0 ? `${String(h).padStart(2, "0")}:${mm}:${ss}${fracStr}` : `${mm}:${ss}${fracStr}`;
@@ -152,7 +154,8 @@
 
   // ---------- Status & Settings ----------
 
-  function applyStatus(data) {
+  // Saving one of the two settings forms leaves unsaved changes in the other alone.
+  function applyStatus(data, { general = true, notifications = true } = {}) {
     state.status = data;
     $("#app-version").textContent = `v${data.version}`;
 
@@ -175,7 +178,18 @@
     $("#gallery-folder-label").textContent = `Folder: ${data.folders.gifs_dir}`;
     $("#settings-path-label").textContent = `File: ${data.folders.config_file}`;
 
-    // Populate settings form
+    // "Open Folder" opens it on the computer, so a phone does not offer it.
+    document.body.classList.toggle("local-client", Boolean(data.local_client));
+
+    // Phone indicator dot
+    const phoneDot = $("#phone-dot");
+    if (phoneDot) phoneDot.hidden = !data.allow_lan;
+
+    if (general) applyGeneralSettings(data);
+    if (notifications) applyNotificationSettings(data.settings.notifications || {});
+  }
+
+  function applyGeneralSettings(data) {
     $("#set-videos-dir").value = data.folders.videos_dir || "";
     $("#set-music-dir").value = data.folders.music_dir || "";
     $("#set-video-max-height").value = data.settings.video.max_height ?? "";
@@ -183,6 +197,7 @@
     $("#set-audio-quality").value = data.settings.audio.audio_quality;
     $("#set-gif-preset").value = data.settings.gif.preset;
     applySavedGifPreset(data.settings.gif.preset);
+    applySavedCustomGif(data.settings.gif);
     $("#set-gif-fps").value = data.settings.gif.fps;
     $("#set-gif-width").value = data.settings.gif.width ?? "";
     $("#set-rate-limit").value = data.settings.download.rate_limit || "";
@@ -192,16 +207,9 @@
     $("#set-embed-subs").checked = Boolean(data.settings.video.embed_subtitles);
     $("#set-gif-keep-source").checked = Boolean(data.settings.gif.keep_source);
     $("#url-gif-keep").checked = Boolean(data.settings.gif.keep_source);
+  }
 
-    // "Open Folder" opens it on the computer, so a phone does not offer it.
-    document.body.classList.toggle("local-client", Boolean(data.local_client));
-
-    // Phone indicator dot
-    const phoneDot = $("#phone-dot");
-    if (phoneDot) phoneDot.hidden = !data.allow_lan;
-
-    // Notifications form
-    const notif = data.settings.notifications || {};
+  function applyNotificationSettings(notif) {
     $("#notif-enabled").checked = Boolean(notif.enabled);
     $("#notif-on-success").checked = notif.notify_on_success !== false;
     $("#notif-on-failure").checked = notif.notify_on_failure !== false;
@@ -563,7 +571,23 @@
     });
   }
 
+  // The saved custom FPS and width start both forms too, until the user types others.
+  function applySavedCustomGif(gif) {
+    ["url", "local"].forEach((scope) => {
+      if (state.customTouched[scope]) return;
+      $(`#${scope}-gif-fps`).value = gif.fps;
+      $(`#${scope}-gif-width`).value = gif.width ?? "";
+    });
+  }
+
   function initPresetGrids() {
+    ["url", "local"].forEach((scope) => {
+      ["fps", "width"].forEach((name) => {
+        $(`#${scope}-gif-${name}`).addEventListener("input", () => {
+          state.customTouched[scope] = true;
+        });
+      });
+    });
     $$(".preset-grid").forEach((grid) => {
       const scope = grid.dataset.scope;
       grid.querySelectorAll(".preset-card").forEach((card) => {
@@ -1330,10 +1354,10 @@
       };
       try {
         const res = await api("/api/settings", { method: "POST", json: payload });
-        applyStatus(res.status);
+        applyStatus(res.status, { general: false });
         const fb = $("#notif-feedback");
         fb.textContent = res.issues?.length
-          ? `Saved (${res.issues.length} invalid value fell back to default)`
+          ? `Saved, except ${res.issues.length} invalid value(s): the saved ones were kept`
           : "Notification settings saved";
         toast(fb.textContent);
         setTimeout(() => {
@@ -1438,10 +1462,10 @@
 
       try {
         const res = await api("/api/settings", { method: "POST", json: payload });
-        applyStatus(res.status);
+        applyStatus(res.status, { notifications: false });
         const fb = $("#settings-feedback");
         fb.textContent = res.issues?.length
-          ? `Saved (${res.issues.length} invalid value fell back to default)`
+          ? `Saved, except ${res.issues.length} invalid value(s): the saved ones were kept`
           : "Settings saved to config.json";
         toast(fb.textContent);
         setTimeout(() => {
